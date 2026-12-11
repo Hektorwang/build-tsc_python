@@ -1,0 +1,60 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tsc-iaas-info"
+version = "0.1.0"
+description = "Linux IaaS asset and runtime information collector"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.13"
+authors = [{ name = "TSC Team", email = "tsc@example.com" }]
+dependencies = [
+    "argcomplete>=3.7.2",
+    "jsonschema>=4.26.0",
+    "tomlkit>=0.15.1",
+]
+
+[project.scripts]
+tsc-iaas-info = "tsc_iaas_info.__main__:main"
+
+[dependency-groups]
+dev = [
+    "black>=24.0",
+    "mypy>=1.11",
+    "pylint>=3.2",
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tsc_iaas_info"]
+
+[tool.black]
+line-length = 100
+target-version = ["py313"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+files = ["src", "tests"]
+
+[tool.pylint.main]
+py-version = "3.13"
+
+[tool.pylint.format]
+max-line-length = 100
+
+[tool.pylint.design]
+min-public-methods = 1
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+
+[tool.coverage.run]
+source = ["tsc_iaas_info"]
+
+[tool.coverage.report]
+fail_under = 80

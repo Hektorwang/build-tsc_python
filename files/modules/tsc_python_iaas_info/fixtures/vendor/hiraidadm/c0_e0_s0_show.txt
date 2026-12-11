@@ -1,0 +1,71 @@
+========================================== Hiraidadm   Information ===========================================
+    Name: hiraidadm
+    Version: 1.2.0.2
+    Build Time: Nov 15 2022 22:07:55
+==============================================================================================================
+==============================================================================================================
+    Status Code = 0
+    Status = Success
+    Description = None
+==============================================================================================================
+
+     Drive Major Information :
+--------------------------------------------------------------------------------------------------------------
+Enc                     | 0
+Slot                    | 0
+DID                     | 5
+Intf                    | SATA
+Media Type              | HDD
+Link Speed              | 6.0Gb/s
+Capacity                | 3.639TB [0x1d1c0beb0 Sectors]
+Hibernated Status       | Spin Up
+Model                   | HUS726T4TALA600
+
+     Drive Logical Infomation :
+--------------------------------------------------------------------------------------------------------------
+Type                    | member
+Status                  | online
+Is Hotspare Drive       | False
+Is Boot Drive           | False
+Asso Enc                | NA
+Asso Slot               | NA
+Asso Device Id          | NA
+RAID Group ID           | 0
+RAID Group Level        | 1
+RAID Group Capacity     | 3.638TB
+
+     Drive Health Status :
+--------------------------------------------------------------------------------------------------------------
+Prefail                 | No
+Media Error Count       | 0
+Other Error Count       | 0
+Locate Led Status       | Off
+
+     Drive Detail Information :
+--------------------------------------------------------------------------------------------------------------
+SAS Address             | 0x5000000000000007
+Drive WWN               | 5000cca097f5e8a0
+OS Drive Letter         | NA
+Vendor                  | HITACHI
+Serial Number           | V6KULAGS
+Firmware Version        | T010
+Drive Max Speed         | 6.0Gb/s
+Logical Sector Size     | 512B
+Physical Sector Size    | 512B
+Drive Temperature       | 32c
+Drive size              | 3.5 inch
+Drive Cache Switch      | Off
+Ncq Support             | True
+Ncq Enable              | Enable
+SED Capable             | False
+SED Enabled             | False
+Power On Time           | 4321h
+Connected Port Id       | 3
+Phy Max Speed           | 12Gb/s
+Rotation Rate           | 7200rpm
+Residual Wearout        | NA
+Current Task            | NA
+Task Remaining Time     | NA
+Task Progress           | NA
+Fua Support             | Yes
+Slow Drive              | No

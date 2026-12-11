@@ -1,0 +1,264 @@
+"""Static asset collection."""
+
+from __future__ import annotations
+
+import platform
+import shutil
+from pathlib import Path
+from typing import Any, Mapping
+
+from ..lib.tsc_logger import get_logger
+from .commands import CommandError, CommandRunner
+from .degradation import DegradationTracker
+from .sn import blacklisted, normalize_text
+
+LOGGER = get_logger()
+
+
+class StaticCollector:
+    """Collect static system facts from Ansible facts and local fallbacks."""
+
+    def __init__(self, facts: Mapping[str, Any], runner: CommandRunner, timeout: int):
+        self.facts = facts
+        self.runner = runner
+        self.timeout = timeout
+
+    def collect(self, tracker: DegradationTracker) -> dict[str, Any]:
+        """Return static asset fields except management metadata."""
+        doc: dict[str, Any] = {}
+        doc.update(self._system_info(tracker))
+        doc["cpu"] = self.collect_cpu(tracker)
+        doc["memory"] = self.collect_memory(tracker)
+        return doc
+
+    def collect_cpu(self, tracker: DegradationTracker) -> dict[str, Any]:
+        """Return static CPU facts."""
+        return self._cpu(tracker)
+
+    def collect_memory(self, tracker: DegradationTracker) -> list[dict[str, Any]]:
+        """Return static memory facts."""
+        return self._memory(tracker)
+
+    def _system_info(self, tracker: DegradationTracker) -> dict[str, Any]:
+        required = {
+            "machine_type": ("ansible_virtualization_type", None),
+            "machine_architecture": ("ansible_architecture", None),
+            "product_name": ("ansible_product_name", None),
+            "manufacturer": ("ansible_distribution_vendor", None),
+            "os_distribution": ("ansible_distribution", None),
+            "os_kernel": ("ansible_kernel", None),
+        }
+        result: dict[str, Any] = {key: None for key in required}
+        for key, (fact_key, _) in required.items():
+            value = normalize_text(self.facts.get(fact_key))
+            if value is None:
+                tracker.add("required_field_collection_failed")
+            result[key] = value
+
+        if result["machine_type"] is not None:
+            value = str(result["machine_type"]).lower()
+            result["machine_type"] = (
+                "vm"
+                if any(token in value for token in ("vmware", "kvm", "xen", "qemu", "virtual"))
+                else "pm"
+            )
+
+        optional = {
+            "os_distribution_file_variety": "ansible_distribution_file_variety",
+            "os_distribution_major_version": "ansible_distribution_major_version",
+            "os_distribution_version": "ansible_distribution_version",
+            "os_distribution_release": "ansible_distribution_release",
+            "os_pkg_mgr": "ansible_pkg_mgr",
+            "os_service_mgr": "ansible_service_mgr",
+        }
+        for key, fact_key in optional.items():
+            result[key] = normalize_text(self.facts.get(fact_key))
+
+        result["os_distribution_file_path"] = self._os_release_path()
+        if result["machine_architecture"] is None:
+            result["machine_architecture"] = normalize_text(platform.machine())
+        if result["os_kernel"] is None:
+            result["os_kernel"] = normalize_text(platform.release())
+        if result["os_pkg_mgr"] is None:
+            result["os_pkg_mgr"] = self._detect_pkg_mgr()
+        return result
+
+    def _os_release_path(self) -> str | None:
+        for candidate in (Path("/etc/os-release"), Path("/usr/lib/os-release")):
+            if candidate.is_file():
+                return str(candidate)
+        return None
+
+    def _detect_pkg_mgr(self) -> str | None:
+        for name in ("dnf", "yum", "apt", "zypper", "pacman", "apk"):
+            if shutil.which(name):
+                return name
+        return None
+
+    def _cpu(self, tracker: DegradationTracker) -> dict[str, Any]:
+        processors = self.facts.get("ansible_processor")
+        if not isinstance(processors, list) or not processors:
+            tracker.add("required_field_collection_failed")
+            return {"cpu_model": None, "cpu_cnt": None}
+        models = _cpu_model_entries(processors)
+        model = normalize_text(models[0]) if models else None
+        if model is None:
+            tracker.add("required_field_collection_failed")
+        cpu_count = self._cpu_socket_count()
+        if cpu_count is None:
+            tracker.add("required_field_collection_failed")
+        return {"cpu_model": model, "cpu_cnt": cpu_count}
+
+    def _cpu_socket_count(self) -> int | None:
+        try:
+            output = self.runner.run(["lscpu"], timeout=self.timeout)
+        except (CommandError, OSError) as exc:
+            LOGGER.debug("lscpu socket detection failed: {}", exc)
+            return None
+        for line in output.splitlines():
+            if line.startswith("Socket(s):"):
+                try:
+                    return int(line.split(":", 1)[1].strip())
+                except ValueError:
+                    return None
+        return None
+
+    def _memory(self, tracker: DegradationTracker) -> list[dict[str, Any]]:
+        devices = self.facts.get("ansible_memory_devices")
+        if not isinstance(devices, list):
+            devices = self._memory_devices_from_dmidecode()
+        if not devices:
+            tracker.add("required_field_collection_failed")
+            return []
+        result: list[dict[str, Any]] = []
+        for device in devices:
+            if not isinstance(device, dict):
+                continue
+            locator = normalize_text(device.get("locator") or device.get("device locator"))
+            mem_type = normalize_text(device.get("type"))
+            size = self._memory_size_gb(device.get("size"))
+            if locator is None:
+                tracker.add("required_field_collection_failed")
+            if mem_type is None or size is None:
+                tracker.add("required_field_collection_failed")
+            result.append({"locator": locator, "type": mem_type, "size": size, "unit": "G"})
+        return result
+
+    def _memory_devices_from_dmidecode(self) -> list[dict[str, Any]]:
+        try:
+            output = self.runner.run(["dmidecode", "-t", "17"], timeout=self.timeout)
+        except (CommandError, OSError) as exc:
+            LOGGER.debug("dmidecode memory fallback failed: {}", exc)
+            return []
+        devices: list[dict[str, Any]] = []
+        current: dict[str, Any] = {}
+        for line in output.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("Memory Device"):
+                if current:
+                    devices.append(current)
+                current = {}
+            elif ":" in stripped:
+                key, value = stripped.split(":", 1)
+                current[key.strip().lower()] = value.strip()
+        if current:
+            devices.append(current)
+        return [
+            device for device in devices if "No Module Installed" not in str(device.get("size"))
+        ]
+
+    def _memory_size_gb(self, raw: Any) -> float | None:
+        text = normalize_text(raw)
+        if text is None:
+            return None
+        parts = text.split()
+        try:
+            value = float(parts[0])
+        except ValueError:
+            return None
+        suffix = parts[1].upper() if len(parts) > 1 else "GB"
+        if suffix.startswith("MB"):
+            return round(value / 1024, 2)
+        if suffix.startswith("GB"):
+            return round(value, 2)
+        return None
+
+
+def collect_sn(
+    facts: Mapping[str, Any], override: str | None, history: Mapping[str, Any], blacklist: list[str]
+) -> str | None:
+    """Apply SN priority and blacklist rules."""
+    candidate = normalize_text(override)
+    if candidate is not None:
+        if blacklisted(candidate, blacklist):
+            raise ValueError("sn is in blacklist")
+        return candidate
+    historical = normalize_text(history.get("sn"))
+    if historical is not None and not blacklisted(historical, blacklist):
+        return historical
+    detected = normalize_text(facts.get("ansible_product_serial"))
+    if detected is not None and not blacklisted(detected, blacklist):
+        return detected
+    detected = normalize_text(facts.get("ansible_baseboard_serial"))
+    if detected is not None and not blacklisted(detected, blacklist):
+        return detected
+    return None
+
+
+def collect_management_metadata(
+    override_contract: str | None, override_location: str | None, history: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Return contract_no and location with CLI/history priority."""
+    contract = normalize_text(override_contract)
+    if contract is None:
+        contract = normalize_text(history.get("contract_no"))
+    location = normalize_text(override_location)
+    if location is None:
+        location = normalize_text(history.get("location"))
+    return {"contract_no": contract, "location": location}
+
+
+def _cpu_model_entries(processors: list[Any]) -> list[str]:
+    """Extract CPU model names from an ansible_processor list.
+
+    The ``ansible_processor`` fact interleaves, per logical CPU, a numeric
+    index, a vendor string, and a model name. Numeric entries and repeated
+    vendor strings are not models, so filter them out and de-duplicate in
+    order of first appearance.
+    """
+    models: list[str] = []
+    for item in processors:
+        text = normalize_text(item)
+        if text is None or text in models:
+            continue
+        if _is_cpu_model_entry(text):
+            models.append(text)
+    return models
+
+
+def _is_cpu_model_entry(text: str) -> bool:
+    """Return True when a processor list entry is a model name, not an index.
+
+    ``ansible_processor`` emits numeric CPU indices (``"0"``, ``"1"``) and
+    short vendor strings (``"GenuineIntel"``) interleaved with model names.
+    A real model name contains ``@`` (clock suffix) or is otherwise longer
+    and more descriptive than a bare vendor token.
+    """
+    if text.isdigit():
+        return False
+    if "@" in text:
+        return True
+    return len(text) > 0 and not _is_vendor_token(text)
+
+
+def _is_vendor_token(text: str) -> bool:
+    """Return True for the short vendor strings ansible interleaves."""
+    return text.lower() in {
+        "genuineintel",
+        "authenticamd",
+        "arm",
+        "aarch64",
+        "ibm/s390",
+        "powerpc",
+        "mips",
+    }

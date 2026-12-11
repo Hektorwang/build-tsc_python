@@ -1,0 +1,48 @@
+========================================== Hiraidadm   Information ===========================================
+    Name: hiraidadm
+    Version: 1.2.0.2
+    Build Time: Nov 15 2022 22:07:55
+==============================================================================================================
+==============================================================================================================
+    Status Code = 0
+    Status = Success
+    Description = None
+==============================================================================================================
+                    Virtual Drive Information
+--------------------------------------------------------------------------------------------------------------
+ID                          | 0
+Name                        | vd0
+RAID ID                     | 0
+RAID Level                  | 1
+Status                      | normal
+VD Type                     | normal
+Map Type                    | SCSI
+Capacity                    | 97.656GB [0xc350000 Sectors]
+VD WWN                      | 0x6acdcca0000000010000000000228133
+OS Drive Letter             | /dev/sdb
+Is Boot Drive               | True
+Stripe Size                 | 256KB
+Stripe Unit Size            | 256KB
+Sector Size                 | 512B
+Sector Type                 | 512N
+Write Cache                 | WT
+Real Write Cache            | WT
+Read Cache                  | No_Ahead
+Access Policy               | RW
+Stream Type                 | Normal
+Work PF                     | PF0
+Whether Dirty Cache         | No
+Sub Group Number            | 1
+Sub Group Drive Number      | 2
+VD Initialize Rate          | high
+VD Initialize Progress      | NA
+Patrolread Rate             | low
+VD Sanitize Progress        | NA
+--------------------------------------------------------------------------------------------------------------
+
+Virtual Drive Block Infomation :
+--------------------------------------------------------------------------------------------------------------
+Block Number is 1
+Index VD_ID Next_ID Capacity   Start_Lba_On_Drive  Sec_Num_On_Drive
+--------------------------------------------------------------------------------------------------------------
+0     0     NA        97.656GB 0x0                 204800000

@@ -1,0 +1,155 @@
+[thresholds]
+cpu = 90
+memory = 90
+storage = 90
+
+[timeouts]
+# Single-step operation timeout in seconds. It applies to each external command
+# and each RAID vendor tool invocation, not to the whole collection run.
+command_seconds = 30
+
+[facts]
+retention = 180
+
+[sn]
+blacklist = ["1234567890", "01234567890", "0000000000", "To be filled by O.E.M.", ""]
+
+[raid.vd_states.Offline]
+state_desc = "offline"
+state_level = "critical"
+
+[raid.vd_states.OfLn]
+state_desc = "offline"
+state_level = "critical"
+
+[raid.vd_states.Impacted]
+state_desc = "stripe_error"
+state_level = "warning"
+
+[raid.vd_states.InterimRecovery]
+state_desc = "interim_recovery"
+state_level = "warning"
+
+[raid.vd_states.Rebuild]
+state_desc = "rebuild"
+state_level = "warning"
+
+[raid.vd_states.Degraded]
+state_desc = "degraded"
+state_level = "warning"
+
+[raid.vd_states.Pdgd]
+state_desc = "partial_degraded"
+state_level = "warning"
+
+[raid.vd_states.Dgrd]
+state_desc = "degraded"
+state_level = "warning"
+
+[raid.vd_states.Optimal]
+state_desc = "normal"
+state_level = "info"
+
+[raid.vd_states.OK]
+state_desc = "normal"
+state_level = "info"
+
+[raid.vd_states.Optl]
+state_desc = "normal"
+state_level = "info"
+
+[raid.vd_states.Online]
+state_desc = "online"
+state_level = "info"
+
+[raid.pd_states.Offln]
+state_desc = "offline"
+state_level = "critical"
+
+[raid.pd_states.Failed]
+state_desc = "failed"
+state_level = "critical"
+
+[raid.pd_states.Offline]
+state_desc = "offline"
+state_level = "critical"
+
+[raid.pd_states."Unconfigured(bad)"]
+state_desc = "bad_unconfigured"
+state_level = "warning"
+
+[raid.pd_states.Rebuild]
+state_desc = "rebuild"
+state_level = "warning"
+
+[raid.pd_states.Foreign]
+state_desc = "foreign"
+state_level = "warning"
+
+[raid.pd_states.Rbld]
+state_desc = "rebuild"
+state_level = "warning"
+
+[raid.pd_states.UBad]
+state_desc = "bad_unconfigured"
+state_level = "warning"
+
+[raid.pd_states.DHS]
+state_desc = "hot_spare"
+state_level = "info"
+
+[raid.pd_states.GHS]
+state_desc = "global_hot_spare"
+state_level = "info"
+
+[raid.pd_states."Hot Spare"]
+state_desc = "hot_spare"
+state_level = "info"
+
+[raid.pd_states."Hotspare,Spundown"]
+state_desc = "hot_spare"
+state_level = "info"
+
+[raid.pd_states.JBOD]
+state_desc = "normal"
+state_level = "info"
+
+[raid.pd_states.OK]
+state_desc = "normal"
+state_level = "info"
+
+[raid.pd_states."Online,SpunUp"]
+state_desc = "online"
+state_level = "info"
+
+[raid.pd_states.Online]
+state_desc = "online"
+state_level = "info"
+
+[raid.pd_states.Onln]
+state_desc = "online"
+state_level = "info"
+
+[raid.pd_states.Optimal]
+state_desc = "normal"
+state_level = "info"
+
+[raid.pd_states.Raw]
+state_desc = "passthrough"
+state_level = "info"
+
+[raid.pd_states.Ready]
+state_desc = "unconfigured"
+state_level = "info"
+
+[raid.pd_states.Sntze]
+state_desc = "clean"
+state_level = "info"
+
+[raid.pd_states.UGood]
+state_desc = "unconfigured_good"
+state_level = "info"
+
+[raid.pd_states."Unconfigured(good)"]
+state_desc = "unconfigured_good"
+state_level = "info"

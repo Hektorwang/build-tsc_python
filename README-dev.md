@@ -126,6 +126,8 @@ KNOWN_ISSUES.md                     审查发现的暂缓事项清单 (不随包
 
 `%pre` 是唯一的架构闸门：它既校验本机架构在白名单内，也校验其与所装包的构建架构一致（`--ignorearch` 强行安装时仍会拦下）。
 
+在 x86_64 主机上产出 aarch64 包走 QEMU 模拟的跨架构构建，步骤与注意项见 §7；该路径不改变"包与架构一一对应"的准入口径。
+
 ### 4.3 glibc 基线
 
 环境在 glibc 2.17（CentOS 7.9）容器中构建。`files/pack.sh` 的 `check_glibc_baseline` 用 `objdump` 扫描包内 ELF 的最高 `GLIBC_` 符号要求，超标即禁止出包；`%pre` 在安装时再校验目标机 glibc 不低于基线。
@@ -209,3 +211,98 @@ rpm -e tsc_python
 
 - 提交信息用中文，形如 `type(scope): 摘要——细节; ...`，细节可较长（沿用仓库既有风格）。
 - 改动影响用户可见行为时，同步更新 `release-note.md` 对应 `Version=` 段落的条目。
+
+---
+
+## 7. 在 x86_64 主机上构建 aarch64 包（QEMU + BuildKit）
+
+已验证路径：x86_64 主机 + binfmt/QEMU + Docker BuildKit，产出 glibc 2.17 基线的 aarch64 RPM。产物仍是一机一包，跨架构只改变构建方式。
+
+### 7.1 一次性前置
+
+1. 注册 binfmt（`multiarch/qemu-user-static` 的 `-p yes` 会写入持久配置，重启后仍需确认）：
+
+```bash
+docker run --rm --privileged multiarch/qemu-user-static --reset -p yes
+```
+
+按需只注册 arm64 可用 `docker run --rm --privileged tonistiigi/binfmt --install arm64`，该方式不持久。
+
+2. 准备 arm64 基础镜像，**必须与 amd64 分开打 tag**（`--pull=false` 要求本地已有镜像；同 tag 覆盖会让 x86_64 构建拉到 arm64 镜像）：
+
+```bash
+AMD64_ID=$(docker image inspect centos:7.9.2009 --format '{{.Id}}')
+docker pull --platform linux/arm64 centos:7.9.2009
+ARM64_ID=$(docker image inspect centos:7.9.2009 --format '{{.Id}}')
+docker tag "$ARM64_ID" centos:7.9.2009-aarch64
+docker tag "$AMD64_ID" centos:7.9.2009
+```
+
+3. 打包机需要 `nfpm`（§2 步骤 6）与 `rpm`。
+
+4. aarch64 yum 源：Dockerfile 拼接 `${REPO_LOCAL}/centos-altarch/7.9.2009/os/aarch64/`。内网源若没有该路径，构建时可用 `--repo-local http://mirrors.aliyun.com`；该路径的 repodata 含 `development` 组，`files/centos7.repo` 为 `gpgcheck=0`。
+
+### 7.2 脚本改动（最小三处）
+
+```diff
+-ARCH="$(arch)"
++ARCH="${ARCH:-$(arch)}"
+
+     docker build \
+         ${no_cache} \
++        --platform "linux/${jq_arch_tag}" \
+         --pull=false \
+
+-FROM centos:7.9.2009 AS builder
++FROM centos:7.9.2009-aarch64 AS builder
+```
+
+- `jq_arch_tag` 在 `build.sh` 中已是 `amd64`/`arm64`（`arch_download_tags()`），直接复用，不新增映射。
+- `FROM` 只在 aarch64 专用副本/Dockerfile 上改；x86_64 构建目录保持原样。
+
+### 7.3 构建
+
+在 aarch64 专用副本中：
+
+```bash
+DOCKER_BUILDKIT=1 ARCH=aarch64 ./build.sh --repo-local http://mirrors.aliyun.com
+```
+
+产物与 §2 相同：`output/aarch64/payload/` 与 `release/tsc_python-<version>-<release>.aarch64.rpm`（+ `.sha256`）。
+
+### 7.4 验收（跨架构必须补的两项）
+
+```bash
+(cd release && sha256sum -c *.aarch64.rpm.sha256)
+rpm -qp --qf '%{ARCH}\n' release/*.aarch64.rpm
+jq . output/aarch64/payload/home/tsc/tsc_python/build-info.json
+readelf -h output/aarch64/payload/home/tsc/tsc_python/envs/tsc_python/bin/python3.13 | grep Machine
+readelf -h output/aarch64/payload/home/tsc/tsc_python/envs/tsc_python/bin/jq | grep Machine
+```
+
+`build.sh` 内置的架构断言只比对 RPM 头与 `ARCH`，识别不出"x86_64 二进制贴 aarch64 标签"；跨架构时须额外核对 `build-info.json` 的 `architecture` 与 payload ELF 的 `Machine: AArch64`。
+
+在 aarch64 容器内跑一次 payload 环境可确认运行时完整：
+
+```bash
+docker run --rm --platform linux/arm64 \
+  -v "$PWD/output/aarch64/payload/home/tsc/tsc_python:/opt/tsc_python" \
+  -e LD_LIBRARY_PATH=/opt/tsc_python/envs/tsc_python/lib \
+  centos:7.9.2009-aarch64 \
+  /opt/tsc_python/envs/tsc_python/bin/python3.13 -c 'import platform; print(platform.machine())'
+```
+
+预期输出 `aarch64`。
+
+### 7.5 注意项
+
+- 用 `ARCH=aarch64` 环境变量覆盖目标架构，不要改 `build.conf`；`ARCH` 同时驱动下载（jq/micromamba 的 tag 与 sha256）、容器 `--platform`、`output/<arch>`、RPM 标签与 `%pre` 注入。
+- `micromamba` 缓存是单文件（`files/tmp/micromamba`）+ `micromamba.version` 标记；同机交替构建双架构会重下并覆盖，aarch64 副本建议与 x86_64 副本分开。jq 缓存按 `jq-${ARCH}` 分文件，可共存。
+- `--pull=false` + 独立 tag：两个架构镜像共用 tag 时，`docker pull --platform linux/arm64` 会覆盖原 amd64 标签；pull 后立即按 §7.1 复位。
+- 内网 yum 源目前只有 x86_64 路径；若要求离线可复现，先把 altarch 仓库同步到 `${REPO_LOCAL}/centos-altarch/7.9.2009/os/aarch64/` 再构建。
+- QEMU 模拟显著慢于原生：实测全量约 24 分钟（yum 开发包约 15 分钟，conda 解析约 4 分钟，`pack.sh` 约 2.5 分钟）。Docker 构建缓存可复用；首次构建还会下载 conda-forge 的 `linux-aarch64` repodata（约 230MB）。
+- `pack.sh` 的 `check_glibc_baseline` 在 aarch64 QEMU 容器内实测可用（输出 `最高 glibc 符号要求 = 2.17`），不需要为跨架构放宽门禁。
+- 在 x86_64 宿主机直接执行 payload 里的 aarch64 Python 会报 `Could not open '/lib/ld-linux-aarch64.so.1'`；这是缺少目标架构系统 loader 的预期现象，应放进 aarch64 容器/目标机验证，不是产物缺陷。
+- `.sha256` 文件内容是裸文件名，校验时须先 `cd release`。
+- 同机并发 `build.sh` 仍受 `.build.lock` 互斥；双架构不要并行跑同一副本。
+- 远端 binfmt 注册（`-p yes`）会写入持久配置；不在意重启后失效时可改用 `tonistiigi/binfmt --install arm64` 按需注册。
