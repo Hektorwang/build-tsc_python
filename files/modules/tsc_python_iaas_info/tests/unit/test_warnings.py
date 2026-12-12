@@ -1,10 +1,14 @@
 """Tests for warning generation."""
 
+# The explicit key list in test_warning_object_contract pins the external
+# contract and intentionally duplicates WARNING_KEYS from the model.
+# pylint: disable=duplicate-code
+
 from __future__ import annotations
 
 from pathlib import Path
 
-from tsc_iaas_info.config.settings import load_config
+from tsc_iaas_info.config.settings import Config, load_config
 from tsc_iaas_info.services.degradation import DegradationTracker
 from tsc_iaas_info.services.warnings import WarningBuilder
 
@@ -58,7 +62,7 @@ def test_warning_object_contract() -> None:
     }
 
 
-def _config():  # type: ignore[no-untyped-def]
+def _config() -> Config:
     return load_config(Path(__file__).resolve().parents[2] / "src/tsc_iaas_info/etc/config.toml")
 
 

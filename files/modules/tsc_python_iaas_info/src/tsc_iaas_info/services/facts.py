@@ -36,6 +36,10 @@ class FactArchive:
         self.directory.mkdir(parents=True, exist_ok=True)
         epoch = int(time.time())
         archive = self.directory / f"facts_{epoch}.json"
+        while archive.exists():
+            # Every successful collection adds an archive, even within one second.
+            epoch += 1
+            archive = self.directory / f"facts_{epoch}.json"
         archive.write_text(
             json.dumps(payload, sort_keys=True, ensure_ascii=False), encoding="utf-8"
         )
@@ -44,10 +48,12 @@ class FactArchive:
         return facts
 
     def _rotate(self) -> None:
-        archives = sorted(
-            self.directory.glob("facts_*.json"),
-            key=lambda path: int(path.stem.removeprefix("facts_")),
-        )
+        archives = [
+            path
+            for path in self.directory.glob("facts_*.json")
+            if path.stem.removeprefix("facts_").isdigit()
+        ]
+        archives.sort(key=lambda path: int(path.stem.removeprefix("facts_")))
         for path in archives[: -self.retention] if self.retention > 0 else archives:
             path.unlink(missing_ok=True)
 

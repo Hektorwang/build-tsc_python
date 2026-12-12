@@ -11,8 +11,35 @@ from ..lib.tsc_logger import get_logger
 from .commands import CommandError, CommandRunner
 from .degradation import DegradationTracker
 from .sn import blacklisted, normalize_text
+from .storage import DISK_FIELDS
 
 LOGGER = get_logger()
+
+DMI_ROOT = Path("/sys/class/dmi/id")
+SN_DMI_SOURCES = ("product_serial", "board_serial", "chassis_serial")
+SYSTEM_FALLBACK_FIELDS = (
+    "machine_type",
+    "machine_architecture",
+    "product_name",
+    "manufacturer",
+    "os_distribution",
+    "os_distribution_file_variety",
+    "os_distribution_major_version",
+    "os_distribution_version",
+    "os_distribution_release",
+    "os_kernel",
+    "os_pkg_mgr",
+    "os_service_mgr",
+)
+MEMORY_FIELDS = ("locator", "type", "size", "unit")
+
+
+def _read_dmi(name: str) -> str | None:
+    """Read one DMI attribute from sysfs."""
+    try:
+        return normalize_text((DMI_ROOT / name).read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return None
 
 
 class StaticCollector:
@@ -99,12 +126,7 @@ class StaticCollector:
 
     def _dmi(self, name: str) -> str | None:
         """Read one DMI attribute from sysfs."""
-        try:
-            return normalize_text(
-                Path("/sys/class/dmi/id", name).read_text(encoding="utf-8", errors="replace")
-            )
-        except OSError:
-            return None
+        return _read_dmi(name)
 
     def _os_release_value(self, key: str) -> str | None:
         """Read one KEY=value entry from os-release."""
@@ -242,6 +264,10 @@ def collect_sn(
     detected = normalize_text(facts.get("ansible_baseboard_serial"))
     if detected is not None and not blacklisted(detected, blacklist):
         return detected
+    for name in SN_DMI_SOURCES:
+        detected = _read_dmi(name)
+        if detected is not None and not blacklisted(detected, blacklist):
+            return detected
     return None
 
 
@@ -256,6 +282,78 @@ def collect_management_metadata(
     if location is None:
         location = normalize_text(history.get("location"))
     return {"contract_no": contract, "location": location}
+
+
+def apply_history_fallback(doc: dict[str, Any], history: Mapping[str, Any]) -> None:
+    """Fill static fields that this run could not collect from the previous JSON.
+
+    Requirement 2.2 places the historical JSON below Ansible facts, system
+    commands, and DMI/sysfs/os-release. Scalars are filled individually;
+    memory and storage are replaced only when the current collection returned
+    nothing, so a partial hardware change stays visible.
+    ``os_distribution_file_path`` is excluded because it must be the path
+    actually read during this run, not a historical one.
+    """
+    for key in SYSTEM_FALLBACK_FIELDS:
+        if doc.get(key) is None:
+            value = normalize_text(history.get(key))
+            if value is not None:
+                doc[key] = value
+    cpu = doc.get("cpu")
+    historical_cpu = history.get("cpu")
+    if isinstance(cpu, dict) and isinstance(historical_cpu, dict):
+        if cpu.get("cpu_model") is None:
+            model = normalize_text(historical_cpu.get("cpu_model"))
+            if model is not None:
+                cpu["cpu_model"] = model
+        count = historical_cpu.get("cpu_cnt")
+        if (
+            cpu.get("cpu_cnt") is None
+            and isinstance(count, int)
+            and not isinstance(count, bool)
+            and count > 0
+        ):
+            cpu["cpu_cnt"] = count
+    if not doc.get("memory"):
+        doc["memory"] = _historical_memory(history.get("memory"))
+    if not doc.get("storage"):
+        doc["storage"] = _historical_storage(history.get("storage"))
+
+
+def _historical_memory(raw: Any) -> list[dict[str, Any]]:
+    """Return valid memory records from history, dropping unusable entries."""
+    if not isinstance(raw, list):
+        return []
+    records: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        record = {field: item.get(field) for field in MEMORY_FIELDS}
+        if record["size"] is None:
+            continue
+        record["unit"] = "G"
+        records.append(record)
+    return records
+
+
+def _historical_storage(raw: Any) -> list[dict[str, Any]]:
+    """Return valid disk records from history, dropping unusable entries."""
+    if not isinstance(raw, list):
+        return []
+    records: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        record = {field: item.get(field) for field in DISK_FIELDS}
+        if record["type"] not in ("direct", "raid"):
+            continue
+        if record["model"] is None or record["size"] is None:
+            continue
+        if record["type"] == "raid" and record["ctl_no"] is None:
+            continue
+        record["unit"] = "T"
+        records.append(record)
+    return records
 
 
 def _cpu_model_entries(processors: list[Any]) -> list[str]:

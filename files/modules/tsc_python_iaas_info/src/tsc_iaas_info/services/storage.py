@@ -29,7 +29,8 @@ def parse_lsblk(text: str) -> list[dict[str, Any]]:
     disks: list[dict[str, Any]] = []
     for line in text.splitlines():
         fields = dict(pattern.findall(line))
-        if fields.get("TYPE") != "disk" or not fields.get("NAME"):
+        if fields.get("TYPE") != "disk" or not fields.get("NAME") or not fields.get("SIZE"):
+            # Requirement 2.2.4 step 2: only records with a name and size are disks.
             continue
         if _is_logical_volume(fields):
             # RAID virtual disks are configuration state, not static assets.
@@ -89,7 +90,8 @@ def merge_disks(
             for field in ("model", "serial", "wwn", "size"):
                 if merged[field] is None:
                     merged[field] = system_disk.get(field)
-            if merged["interface"] is None:
+            # lsblk has the authoritative interface; the RAID tool only supplements it.
+            if system_disk.get("interface") is not None:
                 merged["interface"] = system_disk.get("interface")
             used.add(index)
             break

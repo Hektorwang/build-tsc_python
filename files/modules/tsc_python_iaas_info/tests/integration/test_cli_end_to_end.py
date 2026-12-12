@@ -47,7 +47,8 @@ def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(collector_app, "persist_static", no_persist)
 
 
-def test_static_run_prints_pure_json(env: None, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.usefixtures("env")
+def test_static_run_prints_pure_json(capsys: pytest.CaptureFixture[str]) -> None:
     """stdout of a static run is a single JSON document without warning."""
     assert cli.main(["--stdout", "--contract_no", "contract-2026-cz-3", "--location", "roomA"]) == 0
     out = capsys.readouterr().out
@@ -58,8 +59,9 @@ def test_static_run_prints_pure_json(env: None, capsys: pytest.CaptureFixture[st
     assert out.strip().count("\n") == 0  # compact single line
 
 
+@pytest.mark.usefixtures("env")
 def test_runtime_run_prints_pure_json_with_all_warning_keys(
-    env: None, capsys: pytest.CaptureFixture[str]
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """stdout of a runtime run is pure JSON with the 13 stable warning keys."""
     assert cli.main(["--runtime", "--memory_threshold", "80"]) == 0

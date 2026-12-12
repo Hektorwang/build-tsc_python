@@ -29,7 +29,39 @@ def parse_storcli_show_all(
             pds.append(_storcli_pd(fields, controller))
         elif section == "vd" and re.match(r"^\d+/\d+\s", stripped):
             vds.append(_storcli_vd(fields, controller))
+    identities = _storcli_drive_identities(lines)
+    for pd in pds:
+        identity = identities.get((pd["enc"], pd["slot"]))
+        if identity:
+            pd.update(identity)
     return pds, vds
+
+
+def _storcli_drive_identities(lines: list[str]) -> dict[tuple[Any, Any], dict[str, Any]]:
+    """Collect serial/WWN from the per-drive attribute blocks of ``show all``.
+
+    The PD LIST rows do not carry serial numbers, but the detailed
+    ``Drive /cN/eN/sN Device attributes`` blocks that follow do.
+    """
+    identities: dict[tuple[Any, Any], dict[str, Any]] = {}
+    current: dict[str, Any] | None = None
+    for line in lines:
+        stripped = line.strip()
+        header = re.match(r"^Drive /c\d+/e(\d+)/s(\d+)\s+Device attributes", stripped, re.I)
+        if header:
+            current = {"enc": int(header.group(1)), "slot": int(header.group(2))}
+            identities[(current["enc"], current["slot"])] = current
+            continue
+        if current is None or "=" not in stripped:
+            continue
+        key, _, value = stripped.partition("=")
+        key = key.strip().lower()
+        identity_value = value.strip() or None
+        if key == "serial number":
+            current["serial"] = identity_value
+        elif key == "wwn":
+            current["wwn"] = identity_value
+    return identities
 
 
 def _storcli_pd(fields: list[str], controller: int) -> dict[str, Any]:
@@ -66,9 +98,13 @@ def _storcli_pd(fields: list[str], controller: int) -> dict[str, Any]:
 
 
 def _storcli_vd(fields: list[str], controller: int) -> dict[str, Any]:
+    # The first VD LIST column is ``DG/VD``; the requirement's ``vd`` field is
+    # the virtual disk number, so keep only the part after the slash.
+    raw = fields[0] if fields else ""
+    vd = raw.partition("/")[2] or raw or None
     return {
         "controller": controller,
-        "vd": fields[0] if fields else None,
+        "vd": vd,
         "state": fields[2] if len(fields) > 2 else None,
     }
 
@@ -98,7 +134,7 @@ def parse_sas_display(
         nonlocal block, kind
         if kind == "pd" and block.get("State"):
             pds.append(_sas_pd(block, controller))
-        elif kind == "vd" and block.get("Status of volume"):
+        elif kind == "vd" and _sas_vd_status(block):
             vds.append(_sas_vd(block, controller))
         block = {}
         kind = ""
@@ -144,8 +180,13 @@ def _sas_pd(block: dict[str, str], controller: int) -> dict[str, Any]:
     }
 
 
+def _sas_vd_status(block: dict[str, str]) -> str:
+    """Return the raw VD status, supporting both SAS2 and newer SAS3 labels."""
+    return block.get("Status of volume") or block.get("Volume State") or ""
+
+
 def _sas_vd(block: dict[str, str], controller: int) -> dict[str, Any]:
-    state = re.split(r"\(", block.get("Status of volume", ""), maxsplit=1)[0].strip()
+    state = re.split(r"\(", _sas_vd_status(block), maxsplit=1)[0].strip()
     return {"controller": controller, "vd": block.get("IR volume"), "state": state or None}
 
 
@@ -204,9 +245,11 @@ def _adaptec_pd(block: dict[str, str], controller: int) -> dict[str, Any]:
         "wwn": block.get("World-wide name") or None,
         "size": _parse_size_tb(block.get("Size", "")),
         "unit": "T",
-        "interface": (block.get("Transfer Speed") or "").split()[0] or None
-        if block.get("Transfer Speed")
-        else None,
+        "interface": (
+            (block.get("Transfer Speed") or "").split()[0] or None
+            if block.get("Transfer Speed")
+            else None
+        ),
     }
 
 

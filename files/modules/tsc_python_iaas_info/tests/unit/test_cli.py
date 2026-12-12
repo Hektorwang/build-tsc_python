@@ -21,7 +21,15 @@ def _parse(argv: list[str]) -> None:
         [],
         ["--contract_no", "c1", "--location", "r1", "--sn", "S1"],
         ["--runtime"],
-        ["--runtime", "--cpu_threshold", "0", "--memory_threshold", "100", "--storage_threshold", "70"],
+        [
+            "--runtime",
+            "--cpu_threshold",
+            "0",
+            "--memory_threshold",
+            "100",
+            "--storage_threshold",
+            "70",
+        ],
     ],
 )
 def test_valid_combinations(argv: list[str]) -> None:
@@ -65,17 +73,19 @@ class _FakeApp:
 
     instances: list["_FakeApp"] = []
 
-    def __init__(self, config: Any, package_root: Any, runner: Any) -> None:
+    def __init__(self, config: Any, _package_root: Any, _runner: Any) -> None:
         self.config = config
         self.mode = ""
         self.persist: bool | None = None
         _FakeApp.instances.append(self)
 
     def run_runtime(self) -> dict[str, Any]:
+        """Record runtime mode and return a fake document."""
         self.mode = "runtime"
         return {"meta": {"b": 1, "a": 2}}
 
-    def run_static(self, args: Any, persist: bool = True) -> dict[str, Any]:
+    def run_static(self, _args: Any, persist: bool = True) -> dict[str, Any]:
+        """Record static mode and persistence, then return a fake document."""
         self.mode = "static"
         self.persist = persist
         return {"meta": {"b": 1, "a": 2}}
@@ -117,7 +127,8 @@ def test_main_stdout_flag_skips_persistence(fake_app: type[_FakeApp]) -> None:
     assert fake_app.instances[0].persist is False
 
 
-def test_main_pretty_output(fake_app: type[_FakeApp], capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.usefixtures("fake_app")
+def test_main_pretty_output(capsys: pytest.CaptureFixture[str]) -> None:
     """--pretty indents the JSON."""
     cli.main(["--pretty"])
     out = capsys.readouterr().out
@@ -131,7 +142,8 @@ def test_fatal_value_error_exits_nonzero_with_stderr_message(
     """A fatal ValueError becomes a one-line stderr error, exit code 2, empty stdout."""
 
     class _Boom(_FakeApp):
-        def run_static(self, args: Any, persist: bool = True) -> dict[str, Any]:
+        def run_static(self, _args: Any, persist: bool = True) -> dict[str, Any]:
+            """Fail the way a blacklisted serial number does."""
             raise ValueError("sn is in blacklist")
 
     monkeypatch.setattr(cli, "CollectorApp", _Boom)

@@ -1,5 +1,14 @@
 # tsc_python
 
+## Version=0.13.11
+
+Date=20261212
+
+1. feat(modules): 新增 `tsc_python_iaas_info` 0.1.0 模块——面向 Linux 服务器的静态资产采集与运行时监控，通过 `tsc --tsc_python_iaas_info` 调用，`run.sh` 以 src-layout 包方式执行。静态模式输出系统/CPU/内存/OS/SN/存储资产 JSON（Ansible fact 归档 + DMI/sysfs/os-release 回退，合同号/位置/SN 管理元数据）；runtime 模式输出 CPU/内存/挂载点/RAID 健康与 13 个稳定 warning 键，供 Zabbix 拆分告警。配置内置于 `src/tsc_iaas_info/etc/config.toml`。
+2. feat(raid): RAID 采集支持 storcli/storcli64、arcconf、sas3ircu、sas2ircu、hiraidadm 多控制器与 LSI/Adaptec/SAS2/SAS3/HiRAID 解析；静态存储按 lsblk + sysfs + lspci 区分 direct/raid，并按 WWN/serial 与厂商工具结果合并；VD 不进入静态资产，JBOD 盘计入 raid；SAS3 独占通道避免重复采集。
+3. fix(modules): 验收阶段修复——过滤 VMware PVSCSI 等虚拟控制器，避免虚拟机误报 `raid_tool_not_found`；兼容 SAS3 新固件 `Volume State` 标签；补充 `Okay`、`Online,Spun Up` 健康状态映射；静态落盘同秒不覆盖、损坏历史按不存在处理；fact 轮转忽略非 epoch 文件；历史 JSON 回退、inode 支持/失败区分、挂载点必选字段降级等按需求补齐。
+4. docs(test): 新增模块 requirements/GLOSSARY/README 与实现状态/操作记录；质量门禁 135 passed、覆盖率 89.90%、mypy strict 43 文件、pylint 10.00/10、black 通过；在真实 Linux 主机完成静态 + runtime 冒烟，修复 PVSCSI 误报后 `meta.degraded` 为空。模块自身变更详见 `files/modules/tsc_python_iaas_info/release-note.md`。
+
 ## Version=0.13.10
 
 Date=20261126

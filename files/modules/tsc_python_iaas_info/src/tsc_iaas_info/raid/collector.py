@@ -26,7 +26,20 @@ RAID_TOKENS = (
     "hiraid",
 )
 SAS3_TOKENS = ("sas3008", "sas3108", "sas3", "mpt3sas")
+VIRTUAL_CONTROLLER_TOKENS = ("vmware", "pvscsi", "virtio", "qemu", "xen", "hyper-v", "virtual")
 TOOLS = ("sas3ircu", "sas2ircu", "storcli", "storcli64", "arcconf", "hiraidadm")
+OUTPUT_MARKERS = (
+    "controller",
+    "total",
+    "status",
+    "virtual drive",
+    "physical drive",
+    "vd list",
+    "pd list",
+    "logical device",
+    "ir volume",
+    "physical device",
+)
 
 ParseFunc = Callable[[str, int], tuple[list[dict[str, Any]], list[dict[str, Any]]]]
 
@@ -75,7 +88,7 @@ def _collect_command(
     try:
         output = runner.run(command.argv, timeout=timeout)
         lowered = output.lower()
-        if "controller" not in lowered and "total" not in lowered and "status" not in lowered:
+        if not any(marker in lowered for marker in OUTPUT_MARKERS):
             raise ValueError("unrecognized output")
         pds, vds = command.parse(output, command.controller)
         sinks.extend(pds, vds)
@@ -124,7 +137,11 @@ def _list_controllers(runner: CommandRunner, timeout: int, tool: str) -> list[in
         if tool == "arcconf":
             text = runner.run(["arcconf", "list"], timeout=timeout)
             match = re.search(r"Controllers found:\s*(\d+)", text)
-            return list(range(1, int(match.group(1)) + 1)) if match and int(match.group(1)) else default
+            return (
+                list(range(1, int(match.group(1)) + 1))
+                if match and int(match.group(1))
+                else default
+            )
         text = runner.run(["hiraidadm", "show", "allctrl"], timeout=timeout)
         found = [int(m) for m in re.findall(r"Controller Id\s*\|\s*(\d+)", text)]
         return found or default
@@ -185,6 +202,12 @@ def detect_hardware_evidence(runner: CommandRunner, timeout: int) -> tuple[bool,
         except CommandError:
             LOGGER.debug("hardware evidence source {} unavailable", command)
     lowered = [line.lower() for line in lines]
-    has_raid = any(token in line for line in lowered for token in RAID_TOKENS)
-    has_sas3 = any(token in line for line in lowered for token in SAS3_TOKENS)
+    # Virtual SCSI controllers (for example VMware PVSCSI) share the generic
+    # "Serial Attached SCSI controller" PCI description but are not RAID/HBA
+    # hardware and must not trigger a raid_tool_not_found degradation.
+    physical = [
+        line for line in lowered if not any(token in line for token in VIRTUAL_CONTROLLER_TOKENS)
+    ]
+    has_raid = any(token in line for line in physical for token in RAID_TOKENS)
+    has_sas3 = any(token in line for line in physical for token in SAS3_TOKENS)
     return has_raid, has_sas3

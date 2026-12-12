@@ -57,12 +57,42 @@ def test_equivalent_content_keeps_only_newest_file(
     assert (tmp_path / "tsc_iaas_info.json").resolve().name == "tsc_iaas_info-1001.json"
 
 
-def test_changed_content_keeps_both_files(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_changed_content_keeps_both_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Changed content keeps the old file as the hardware baseline history."""
     _persist(_doc("t1", [1]), tmp_path, monkeypatch, 1000)
     _persist(_doc("t2", [1], cpu=1), tmp_path, monkeypatch, 1001)
+    assert _files(tmp_path) == ["tsc_iaas_info-1000.json", "tsc_iaas_info-1001.json"]
+    assert (tmp_path / "tsc_iaas_info.json").resolve().name == "tsc_iaas_info-1001.json"
+
+
+def test_same_second_different_content_uses_next_epoch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Different content in the same second must not overwrite the baseline."""
+    _persist(_doc("t1", [1]), tmp_path, monkeypatch, 1000)
+    _persist(_doc("t2", [2]), tmp_path, monkeypatch, 1000)
+    assert _files(tmp_path) == ["tsc_iaas_info-1000.json", "tsc_iaas_info-1001.json"]
+    assert (tmp_path / "tsc_iaas_info.json").resolve().name == "tsc_iaas_info-1001.json"
+
+
+def test_same_second_equivalent_content_reuses_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Equivalent content in the same second stays a single timestamped file."""
+    _persist(_doc("t1", [1]), tmp_path, monkeypatch, 1000)
+    _persist(_doc("t2", [1]), tmp_path, monkeypatch, 1000)
+    assert _files(tmp_path) == ["tsc_iaas_info-1000.json"]
+    assert (tmp_path / "tsc_iaas_info.json").resolve().name == "tsc_iaas_info-1000.json"
+
+
+def test_corrupt_previous_file_does_not_block_persist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A corrupt previous document is treated as absent instead of crashing."""
+    _persist(_doc("t1", [1]), tmp_path, monkeypatch, 1000)
+    (tmp_path / "tsc_iaas_info-1000.json").write_text("{not json", encoding="utf-8")
+    target = _persist(_doc("t2", [1]), tmp_path, monkeypatch, 1001)
+    assert target.name == "tsc_iaas_info-1001.json"
     assert _files(tmp_path) == ["tsc_iaas_info-1000.json", "tsc_iaas_info-1001.json"]
     assert (tmp_path / "tsc_iaas_info.json").resolve().name == "tsc_iaas_info-1001.json"
 
@@ -78,21 +108,21 @@ def test_json_types_are_not_conflated(tmp_path: Path, monkeypatch: pytest.Monkey
     assert len(_files(tmp_path)) == 2
 
 
-def test_history_document_missing_is_none(tmp_path: Path) -> None:
+def test_load_history_missing_is_absent(tmp_path: Path) -> None:
     """A missing history file is treated as absent, not an error."""
-    assert persistence.history_document(tmp_path / "nope.json") is None
+    assert persistence.load_history(tmp_path / "nope.json") == (None, False)
 
 
 @pytest.mark.parametrize("content", ["{not json", "[1, 2]", '"text"', ""])
-def test_history_document_invalid_is_none(tmp_path: Path, content: str) -> None:
-    """Corrupt or non-object history is treated as absent."""
+def test_load_history_reports_corruption(tmp_path: Path, content: str) -> None:
+    """An existing but invalid history file is reported as corrupted."""
     path = tmp_path / "tsc_iaas_info.json"
     path.write_text(content, encoding="utf-8")
-    assert persistence.history_document(path) is None
+    assert persistence.load_history(path) == (None, True)
 
 
-def test_history_document_valid(tmp_path: Path) -> None:
-    """A valid history object is returned as is."""
+def test_load_history_valid_is_not_corrupted(tmp_path: Path) -> None:
+    """A valid object is returned with corrupted=False."""
     path = tmp_path / "tsc_iaas_info.json"
     path.write_text('{"sn": "S1"}', encoding="utf-8")
-    assert persistence.history_document(path) == {"sn": "S1"}
+    assert persistence.load_history(path) == ({"sn": "S1"}, False)

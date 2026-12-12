@@ -14,11 +14,12 @@ from ..raid.models import HealthObject, map_state
 from .commands import CommandError, CommandRunner
 from .degradation import DegradationTracker
 from .facts import FactArchive, collect_facts_safely
-from .persistence import history_document, persist_static
+from .persistence import load_history, persist_static
 from .runtime_collector import RuntimeCollector
 from .sn import normalize_text
 from .static_collector import (
     StaticCollector,
+    apply_history_fallback,
     collect_management_metadata,
     collect_sn,
 )
@@ -54,7 +55,7 @@ class CollectorApp:
         """Build and optionally persist a static asset document."""
         tracker = DegradationTracker()
         facts = collect_facts_safely(self.fact_archive, tracker)
-        history = history_document() or {}
+        history = self._history(tracker)
         collector = StaticCollector(facts, self.runner, self.config.timeouts.command_seconds)
         doc = collector.collect(tracker)
         doc.update(collect_management_metadata(args.contract_no, args.location, history))
@@ -69,6 +70,8 @@ class CollectorApp:
         )
         doc["storage"] = merge_disks(raid_pds, self._collect_system_disks(tracker))
         self._check_raid_identity(doc["storage"], tracker)
+        self._check_storage_fields(doc["storage"], tracker)
+        apply_history_fallback(doc, history)
         doc["meta"] = self._meta(tracker)
         normalized = canonicalize_document(doc)
         if persist:
@@ -79,7 +82,7 @@ class CollectorApp:
         """Build a runtime monitoring document."""
         tracker = DegradationTracker()
         facts = collect_facts_safely(self.fact_archive, tracker)
-        history = history_document() or {}
+        history = self._history(tracker)
         runtime = RuntimeCollector(
             facts, self.runner, self.config.timeouts.command_seconds
         ).collect(tracker)
@@ -88,36 +91,14 @@ class CollectorApp:
         ).collect(tracker)
         system_disks = self._collect_system_disks(tracker)
         runtime["storage"]["disks"] = merge_disks(raid_pds, system_disks)
+        self._check_raid_identity(runtime["storage"]["disks"], tracker)
+        self._check_storage_fields(runtime["storage"]["disks"], tracker)
 
         static_collector = StaticCollector(facts, self.runner, self.config.timeouts.command_seconds)
         runtime["static_cpu"] = static_collector.collect_cpu(tracker)
         runtime["static_memory"] = static_collector.collect_memory(tracker)
 
-        health: list[HealthObject] = []
-        for item in raid_pds:
-            rule = map_state(normalize_text(item.get("state")), self.config.pd_states)
-            health.append(
-                HealthObject(
-                    controller=item.get("ctl_no"),
-                    pd=_pd_label(item.get("enc"), item.get("slot")),
-                    vd=None,
-                    state=normalize_text(item.get("state")),
-                    state_desc=rule.state_desc,
-                    state_level=rule.state_level,
-                )
-            )
-        for item in raid_vds:
-            rule = map_state(normalize_text(item.get("state")), self.config.vd_states)
-            health.append(
-                HealthObject(
-                    controller=item.get("controller"),
-                    pd=None,
-                    vd=normalize_text(item.get("vd")),
-                    state=normalize_text(item.get("state")),
-                    state_desc=rule.state_desc,
-                    state_level=rule.state_level,
-                )
-            )
+        health = self._raid_health(raid_pds, raid_vds, tracker)
         runtime["storage"]["raid"] = [obj.as_dict(include_level=False) for obj in health]
 
         warning = WarningBuilder(self.config, history, tracker).build(runtime, health)
@@ -133,9 +114,67 @@ class CollectorApp:
         }
         return canonicalize_document(doc)
 
-    def _check_raid_identity(self, disks: list[dict[str, Any]], tracker: DegradationTracker) -> None:
+    def _raid_health(
+        self,
+        raid_pds: list[dict[str, Any]],
+        raid_vds: list[dict[str, Any]],
+        tracker: DegradationTracker,
+    ) -> list[HealthObject]:
+        """Build VD/PD health objects, degrading when a required identity is missing."""
+        health: list[HealthObject] = []
+        for item in raid_pds:
+            state = normalize_text(item.get("state"))
+            rule = map_state(state, self.config.pd_states) if state is not None else None
+            pd_label = _pd_label(item.get("enc"), item.get("slot"))
+            if pd_label is None:
+                tracker.add("required_field_collection_failed")
+            health.append(
+                HealthObject(
+                    controller=item.get("ctl_no"),
+                    pd=pd_label,
+                    vd=None,
+                    state=state,
+                    state_desc=rule.state_desc if rule is not None else None,
+                    state_level=rule.state_level if rule is not None else None,
+                )
+            )
+        for item in raid_vds:
+            state = normalize_text(item.get("state"))
+            rule = map_state(state, self.config.vd_states) if state is not None else None
+            vd_label = normalize_text(item.get("vd"))
+            if vd_label is None:
+                tracker.add("required_field_collection_failed")
+            health.append(
+                HealthObject(
+                    controller=item.get("controller"),
+                    pd=None,
+                    vd=vd_label,
+                    state=state,
+                    state_desc=rule.state_desc if rule is not None else None,
+                    state_level=rule.state_level if rule is not None else None,
+                )
+            )
+        return health
+
+    def _history(self, tracker: DegradationTracker) -> dict[str, Any]:
+        """Load the hardware baseline, recording corruption as a degradation."""
+        history, corrupted = load_history()
+        if corrupted:
+            tracker.add("history_file_corrupted")
+        return history or {}
+
+    def _check_raid_identity(
+        self, disks: list[dict[str, Any]], tracker: DegradationTracker
+    ) -> None:
         """RAID-managed disks must carry a controller number; otherwise degrade."""
         if any(d.get("type") == "raid" and d.get("ctl_no") is None for d in disks):
+            tracker.add("required_field_collection_failed")
+
+    def _check_storage_fields(
+        self, disks: list[dict[str, Any]], tracker: DegradationTracker
+    ) -> None:
+        """Model and size are required for every static storage record."""
+        if any(d.get("model") is None or d.get("size") is None for d in disks):
             tracker.add("required_field_collection_failed")
 
     def _collect_system_disks(self, tracker: DegradationTracker) -> list[dict[str, Any]]:
@@ -159,15 +198,20 @@ class CollectorApp:
         }
 
     def _tool_version(self) -> str:
-        release = Path("/home/tsc/tsc_tools/release-note.md")
-        if not release.is_file():
-            release = self.package_root / "release-note.md"
-        if not release.is_file():
-            release = self.package_root.parent.parent / "release-note.md"
-        try:
-            for line in release.read_text(encoding="utf-8", errors="replace").splitlines():
+        """Read the module's own release note first, then fall back to the bundle."""
+        candidates = (
+            self.package_root.parent.parent / "release-note.md",
+            self.package_root / "release-note.md",
+            Path("/home/tsc/tsc_tools/release-note.md"),
+        )
+        for release in candidates:
+            if not release.is_file():
+                continue
+            try:
+                lines = release.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for line in lines:
                 if line.lstrip("# ").startswith("Version="):
                     return line.split("=", 1)[1].strip()
-        except OSError:
-            return "unknown"
         return "unknown"

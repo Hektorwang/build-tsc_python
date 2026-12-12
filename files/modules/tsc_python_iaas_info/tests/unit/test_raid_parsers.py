@@ -22,9 +22,25 @@ def test_parse_lsi_degraded_fixture() -> None:
 def test_parse_sas3_failed_fixture() -> None:
     """SAS3 fixture yields failed PD state."""
     text = (FIXTURES / "sas3/display_failed.txt").read_text(encoding="utf-8")
-    pds, vds = parsers.parse_sas_display(text, 0)
+    pds, _ = parsers.parse_sas_display(text, 0)
     assert pds
     assert any(item.get("state") for item in pds)
+
+
+def test_parse_sas2_healthy_fixture() -> None:
+    """SAS2 output yields healthy PD states and the IR volume."""
+    text = (FIXTURES / "sas2/display_healthy.txt").read_text(encoding="utf-8")
+    pds, vds = parsers.parse_sas_display(text, 0)
+    assert [(p["slot"], p["state"]) for p in pds] == [(0, "Optimal"), (1, "Optimal")]
+    assert vds == [{"controller": 0, "vd": "1", "state": "Optimal"}]
+
+
+def test_parse_sas3_healthy_volume_state() -> None:
+    """Newer SAS3 firmware labels the VD state as ``Volume State``."""
+    text = (FIXTURES / "sas3/display_healthy.txt").read_text(encoding="utf-8")
+    pds, vds = parsers.parse_sas_display(text, 0)
+    assert pds
+    assert vds == [{"controller": 0, "vd": "1", "state": "Okay"}]
 
 
 def test_parse_adaptec_failed_fixture() -> None:
@@ -60,7 +76,24 @@ def test_storcli_degraded_exact_values() -> None:
     assert pds[0]["size"] == 3.637
     assert pds[0]["model"] == "ST4000NM0023"
     assert pds[0]["interface"] == "SAS"
-    assert vds == [{"controller": 0, "vd": "0/0", "state": "Dgrd"}]
+    assert vds == [{"controller": 0, "vd": "0", "state": "Dgrd"}]
+
+
+def test_storcli_detailed_attributes_add_serial_and_wwn() -> None:
+    """Per-drive attribute blocks supply serial and WWN for the PD LIST rows."""
+    text = (FIXTURES / "lsi/c0_show_all_healthy.txt").read_text(encoding="utf-8")
+    pds, _ = parsers.parse_storcli_show_all(text, 0)
+    assert [(p["serial"], p["wwn"]) for p in pds] == [
+        ("Z1Z3ABCD", "5000c5007e123456"),
+        ("Z1Z3EFGH", "5000c5007e165432"),
+    ]
+
+
+def test_storcli_missing_attributes_leave_identity_null() -> None:
+    """Output without detailed drive blocks keeps serial and WWN null."""
+    text = (FIXTURES / "lsi/c0_show_degraded.txt").read_text(encoding="utf-8")
+    pds, _ = parsers.parse_storcli_show_all(text, 0)
+    assert all(p["serial"] is None and p["wwn"] is None for p in pds)
 
 
 def test_storcli_rebuilding_state() -> None:

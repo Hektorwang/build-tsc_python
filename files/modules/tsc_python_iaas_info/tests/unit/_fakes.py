@@ -87,4 +87,4 @@ def patch_environment(
     """
     if facts is not None:
         monkeypatch.setattr(collector_app, "collect_facts_safely", lambda archive, tracker: facts)
-    monkeypatch.setattr(collector_app, "history_document", lambda: history)
+    monkeypatch.setattr(collector_app, "load_history", lambda: (history, False))

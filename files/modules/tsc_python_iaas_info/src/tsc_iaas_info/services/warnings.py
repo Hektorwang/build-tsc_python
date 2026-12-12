@@ -58,6 +58,10 @@ class WarningBuilder:
         if not isinstance(self.history.get("storage"), list):
             return
         current_storage = runtime.get("storage", {}).get("disks", [])
+        if not current_storage:
+            # A failed collection is reported through collection_degraded; it must not
+            # masquerade as "all disks disappeared".
+            return
         history_storage = self.history.get("storage", [])
         current_raid = sum(1 for disk in current_storage if disk.get("type") == "raid")
         current_direct = sum(1 for disk in current_storage if disk.get("type") == "direct")

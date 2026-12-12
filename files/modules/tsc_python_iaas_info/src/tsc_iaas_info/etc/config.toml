@@ -54,6 +54,10 @@ state_level = "info"
 state_desc = "normal"
 state_level = "info"
 
+[raid.vd_states.Okay]
+state_desc = "normal"
+state_level = "info"
+
 [raid.vd_states.Optl]
 state_desc = "normal"
 state_level = "info"
@@ -119,6 +123,10 @@ state_desc = "normal"
 state_level = "info"
 
 [raid.pd_states."Online,SpunUp"]
+state_desc = "online"
+state_level = "info"
+
+[raid.pd_states."Online,Spun Up"]
 state_desc = "online"
 state_level = "info"
 

@@ -117,13 +117,17 @@ class RuntimeCollector:
             if target is None:
                 tracker.add("required_field_collection_failed")
                 continue
+            source = normalize_text(mount.get("device"))
+            filesystem = normalize_text(mount.get("fstype"))
+            if source is None or filesystem is None:
+                tracker.add("required_field_collection_failed")
             size = self._size_block(mount, tracker)
-            inodes = self._inode_block(mount)
+            inodes = self._inode_block(mount, tracker)
             result.append(
                 {
                     "target": target,
-                    "source": normalize_text(mount.get("device")),
-                    "filesystem": normalize_text(mount.get("fstype")),
+                    "source": source,
+                    "filesystem": filesystem,
                     "size": size,
                     "inodes": inodes,
                     "writable": self._writable(mount, target, tracker),
@@ -180,15 +184,22 @@ class RuntimeCollector:
             "unit": "G",
         }
 
-    def _inode_block(self, mount: Mapping[str, Any]) -> dict[str, Any]:
+    def _inode_block(self, mount: Mapping[str, Any], tracker: DegradationTracker) -> dict[str, Any]:
+        """Return inode statistics, degrading only when support is evident.
+
+        A missing or zero ``inode_total`` means the filesystem does not
+        support inode statistics, so it yields nulls without degradation. A
+        positive total with an unusable available count (or a negative used
+        count) is a collection or calculation failure and degrades.
+        """
+        empty = {"total": None, "used": None, "used_percent": None}
         total = mount.get("inode_total")
         available = mount.get("inode_available")
-        if (
-            not isinstance(total, (int, float))
-            or not isinstance(available, (int, float))
-            or total <= 0
-        ):
-            return {"total": None, "used": None, "used_percent": None}
+        if not isinstance(total, (int, float)) or total <= 0:
+            return empty
+        if not isinstance(available, (int, float)) or available > total:
+            tracker.add("required_field_collection_failed")
+            return empty
         used = total - available
         return {
             "total": total,
@@ -199,7 +210,10 @@ class RuntimeCollector:
     def _writable(self, mount: Mapping[str, Any], target: str, tracker: DegradationTracker) -> bool:
         """Probe writability in a worker thread so a hung mount cannot block the run."""
         options = normalize_text(mount.get("options"))
-        if options is None or "rw" not in options.split(","):
+        if options is None:
+            tracker.add("required_field_collection_failed")
+            return False
+        if "rw" not in options.split(","):
             return False
         outcome: dict[str, bool] = {}
 
