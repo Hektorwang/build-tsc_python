@@ -56,3 +56,28 @@ def test_warning_object_contract() -> None:
         "memory_total_changed",
         "collection_degraded",
     }
+
+
+def _config():  # type: ignore[no-untyped-def]
+    return load_config(Path(__file__).resolve().parents[2] / "src/tsc_iaas_info/etc/config.toml")
+
+
+def test_no_history_skips_hardware_change_warnings() -> None:
+    """Without a baseline, hardware change warnings stay null."""
+    runtime = {
+        "cpu": {"used_percent": 1.0},
+        "memory": {"ram": {"used_percent": 1.0}},
+        "storage": {"mountpoint": [], "disks": [{"type": "raid"}, {"type": "direct"}]},
+        "static_cpu": {"cpu_cnt": 2, "cpu_model": "m"},
+        "static_memory": [{"size": 16}],
+    }
+    warning = WarningBuilder(_config(), {}, DegradationTracker()).build(runtime, [])
+    for key in (
+        "pd_cnt_diffrent",
+        "direct_disk_cnt_diffrent",
+        "memory_slot_cnt_changed",
+        "memory_total_changed",
+        "cpu_model_changed",
+        "cpu_cnt_changed",
+    ):
+        assert warning[key] is None

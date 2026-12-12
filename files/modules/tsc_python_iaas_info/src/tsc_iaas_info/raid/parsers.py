@@ -24,7 +24,7 @@ def parse_storcli_show_all(
             continue
         if not stripped or stripped.startswith("=") or stripped.startswith("-"):
             continue
-        fields = re.split(r"\s{2,}", stripped)
+        fields = stripped.split()
         if section == "pd" and re.match(r"^\d+:\d+\s", stripped):
             pds.append(_storcli_pd(fields, controller))
         elif section == "vd" and re.match(r"^\d+/\d+\s", stripped):
@@ -33,6 +33,11 @@ def parse_storcli_show_all(
 
 
 def _storcli_pd(fields: list[str], controller: int) -> dict[str, Any]:
+    """Parse one PD LIST row.
+
+    Columns: EID:Slt DID State DG Size(value unit) Intf Med SED PI SeSz Model... Sp
+    Size spans two whitespace tokens (``3.637 TB``) so columns are indexed after it.
+    """
     eid_slot = fields[0] if fields else ""
     enc, _, slot = eid_slot.partition(":")
     record: dict[str, Any] = {
@@ -51,11 +56,12 @@ def _storcli_pd(fields: list[str], controller: int) -> dict[str, Any]:
     if len(fields) > 2:
         record["state"] = fields[2]
     if len(fields) > 5:
-        record["size"] = _parse_size_tb(fields[5])
+        record["size"] = _parse_size_tb(f"{fields[4]}{fields[5]}")
     if len(fields) > 6:
         record["interface"] = fields[6]
-    if len(fields) > 9:
-        record["model"] = " ".join(fields[9:]).strip() or None
+    if len(fields) > 11:
+        model_tokens = fields[11:-1] if len(fields) > 12 else fields[11:]
+        record["model"] = " ".join(model_tokens).strip() or None
     return record
 
 
@@ -68,18 +74,21 @@ def _storcli_vd(fields: list[str], controller: int) -> dict[str, Any]:
 
 
 def _parse_size_tb(raw: str) -> float | None:
-    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*([KMGTPE]?)B", raw.strip(), re.I)
+    match = re.fullmatch(
+        r"([0-9]+(?:\.[0-9]+)?)\s*([KMGTPE]?)B", raw.strip().replace(",", ""), re.I
+    )
     if not match:
         return None
     value = float(match.group(1))
-    factors = {"": 1e12, "K": 1e9, "M": 1e6, "G": 1e3, "T": 1, "P": 1e-3, "E": 1e-6}
+    # Decimal units, converted to TB.
+    factors = {"": 1e-12, "K": 1e-9, "M": 1e-6, "G": 1e-3, "T": 1, "P": 1e3, "E": 1e6}
     return round(value * factors[match.group(2).upper()], 4)
 
 
 def parse_sas_display(
     text: str, controller: int
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Parse sas3ircu/sas2ircu display output."""
+    """Parse sas3ircu/sas2ircu display output (IR volumes and physical devices)."""
     pds: list[dict[str, Any]] = []
     vds: list[dict[str, Any]] = []
     block: dict[str, str] = {}
@@ -97,15 +106,20 @@ def parse_sas_display(
     for line in text.splitlines():
         stripped = line.strip()
         upper = stripped.upper()
-        if "IR VOLUME" in upper and ":" not in stripped:
+        volume = re.match(r"^IR volume\s+(\d+)\s*$", stripped, re.I)
+        if volume:
             flush()
             kind = "vd"
+            block["IR volume"] = volume.group(1)
             continue
-        if "PHYSICAL DEVICE" in upper and ":" not in stripped:
+        if upper.startswith("DEVICE IS A"):
             flush()
             kind = "pd"
             continue
-        if ":" in stripped:
+        if stripped.startswith("---") or upper.endswith(" INFORMATION"):
+            flush()
+            continue
+        if ":" in stripped and kind:
             key, value = stripped.split(":", 1)
             block[key.strip()] = value.strip()
     flush()
@@ -114,6 +128,7 @@ def parse_sas_display(
 
 def _sas_pd(block: dict[str, str], controller: int) -> dict[str, Any]:
     state = re.split(r"\(", block.get("State", ""), maxsplit=1)[0].strip()
+    size_mb = re.match(r"\s*(\d+)", block.get("Size (in MB)/(in sectors)", ""))
     return {
         "type": "raid",
         "ctl_no": controller,
@@ -122,10 +137,10 @@ def _sas_pd(block: dict[str, str], controller: int) -> dict[str, Any]:
         "state": state or None,
         "model": block.get("Model Number") or None,
         "serial": block.get("Serial No") or None,
-        "wwn": None,
-        "size": _parse_size_tb(block.get("Size", "")),
+        "wwn": block.get("GUID") or None,
+        "size": round(int(size_mb.group(1)) / 1e6, 4) if size_mb else None,
         "unit": "T",
-        "interface": None,
+        "interface": block.get("Protocol") or None,
     }
 
 
@@ -173,18 +188,25 @@ def parse_adaptec_getconfig(
 
 
 def _adaptec_pd(block: dict[str, str], controller: int) -> dict[str, Any]:
+    location = re.search(
+        r"Enclosure\s+(\d+).*?Slot\s+(\d+)", block.get("Reported Location", ""), re.I
+    )
+    enc = int(location.group(1)) if location else None
+    slot = int(location.group(2)) if location else _as_int(block.get("pd"))
     return {
         "type": "raid",
         "ctl_no": controller,
-        "enc": None,
-        "slot": _as_int(block.get("pd")),
+        "enc": enc,
+        "slot": slot,
         "state": block.get("State") or None,
         "model": block.get("Model") or None,
-        "serial": block.get("Serial Number") or None,
-        "wwn": None,
+        "serial": block.get("Serial number") or block.get("Serial Number") or None,
+        "wwn": block.get("World-wide name") or None,
         "size": _parse_size_tb(block.get("Size", "")),
         "unit": "T",
-        "interface": None,
+        "interface": (block.get("Transfer Speed") or "").split()[0] or None
+        if block.get("Transfer Speed")
+        else None,
     }
 
 
@@ -202,7 +224,11 @@ def parse_hiraid_table(
     """Parse hiraidadm list and detail output into PD and VD dictionaries."""
     lines = text.splitlines()
     pds, vds = _parse_hiraid_rows(lines, controller)
-    pds.extend(_parse_hiraid_blocks(lines, controller))
+    block_pds, block_vds = _parse_hiraid_blocks(lines, controller)
+    if not pds:
+        pds.extend(block_pds)
+    if not vds:
+        vds.extend(block_vds)
     return pds, vds
 
 
@@ -217,14 +243,22 @@ def _parse_hiraid_rows(
         if not (upper.startswith("INDEX ENC SLOT") or upper.startswith("VDID RGID")):
             continue
         headers = upper.split()
+        seen = False
         for row_line in lines[index + 1 :]:
             row = " ".join(row_line.split())
-            if not row or set(row) <= set("-= "):
+            if not row:
                 continue
-            record = dict(zip(headers, row.split()))
-            parsed = _hiraid_row(record, controller)
+            if set(row) <= set("-= "):
+                if seen:
+                    break
+                continue
+            tokens = row.split()
+            if len(tokens) < len(headers):
+                break
+            parsed = _hiraid_row(dict(zip(headers, tokens)), controller)
             if parsed is None:
-                continue
+                break
+            seen = True
             kind, item = parsed
             if kind == "vd":
                 vds.append(item)
@@ -259,30 +293,39 @@ def _hiraid_row(record: dict[str, str], controller: int) -> tuple[str, dict[str,
     }
 
 
-def _parse_hiraid_blocks(lines: list[str], controller: int) -> list[dict[str, Any]]:
+def _parse_hiraid_blocks(
+    lines: list[str], controller: int
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Parse hiraidadm key-value blocks from detail output."""
     pds: list[dict[str, Any]] = []
+    vds: list[dict[str, Any]] = []
     block: dict[str, str] = {}
-    block_kind = ""
+    kind = ""
+
+    def flush() -> None:
+        nonlocal block
+        if kind == "pd" and block:
+            pds.append(_hiraid_block_pd(block, controller))
+        elif kind == "vd" and block.get("Status"):
+            vds.append({"controller": controller, "vd": block.get("ID"), "state": block["Status"]})
+        block = {}
+
     for line in lines:
         stripped = line.strip()
         upper = stripped.upper()
         if "VIRTUAL DRIVE INFORMATION" in upper:
-            block_kind = "vd"
-            block = {}
+            flush()
+            kind = "vd"
             continue
         if "DRIVE MAJOR INFORMATION" in upper:
-            if block_kind == "pd" and block:
-                pds.append(_hiraid_block_pd(block, controller))
-            block_kind = "pd"
-            block = {}
+            flush()
+            kind = "pd"
             continue
-        if "|" in stripped and block_kind:
+        if "|" in stripped and kind:
             key, value = stripped.split("|", 1)
             block[key.strip()] = value.strip()
-    if block_kind == "pd" and block:
-        pds.append(_hiraid_block_pd(block, controller))
-    return pds
+    flush()
+    return pds, vds
 
 
 def _hiraid_block_pd(block: dict[str, str], controller: int) -> dict[str, Any]:

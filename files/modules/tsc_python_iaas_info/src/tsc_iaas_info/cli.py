@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import sys
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -79,9 +80,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     app = CollectorApp(config, package_root, SubprocessRunner())
-    if args.runtime:
-        doc = app.run_runtime()
-    else:
-        doc = app.run_static(args, persist=not args.stdout)
+    try:
+        if args.runtime:
+            doc = app.run_runtime()
+        else:
+            doc = app.run_static(args, persist=not args.stdout)
+    except ValueError as exc:
+        # Fatal input error (e.g. blacklisted explicit SN): message on stderr, stdout stays empty.
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     print(json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=2 if args.pretty else None))
     return 0

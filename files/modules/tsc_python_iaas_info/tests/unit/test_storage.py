@@ -1,0 +1,136 @@
+"""Tests for lsblk parsing."""
+
+from __future__ import annotations
+
+from pathlib import Path, PurePosixPath
+
+import pytest
+
+from tsc_iaas_info.services.storage import parse_lsblk
+
+FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "vendor" / "lsblk.txt"
+
+
+def test_logical_volume_is_not_direct_disk() -> None:
+    """RAID logical volumes are VDs and must not appear as direct disks."""
+    disks = parse_lsblk(FIXTURE.read_text(encoding="utf-8"))
+    assert len(disks) == 2
+    assert all(d["type"] == "direct" for d in disks)
+    assert all("LOGICAL" not in (d["model"] or "") for d in disks)
+
+
+def test_bytes_converted_to_decimal_tb() -> None:
+    """lsblk -b byte sizes convert to decimal TB."""
+    line = 'NAME="sda" MODEL="X" SERIAL="S" SIZE="1000000000000" TYPE="disk" VENDOR="" TRAN="sata" WWN=""'
+    assert parse_lsblk(line)[0]["size"] == 1.0
+
+
+DEVICE = PurePosixPath(
+    "/sys/devices/pci0000:00/0000:00:01.0/0000:03:00.0/host0/target0:0:0/0:0:0:0/block/sda"
+)
+
+
+class _Lspci:
+    def __init__(self, text: str = ""):
+        self.text = text
+
+    def run(self, argv: list[str], timeout: int) -> str:
+        return self.text
+
+
+def _disk(name: str, **extra: object) -> dict[str, object]:
+    base: dict[str, object] = {
+        "type": "direct", "model": "M", "serial": "S1", "wwn": None, "size": 1.0,
+        "unit": "T", "ctl_no": None, "enc": None, "slot": None, "interface": None,
+        "_vendor": "ATA", "_name": name, "_candidate": False,
+    }
+    base.update(extra)
+    return base
+
+
+def _patch_sysfs(monkeypatch: pytest.MonkeyPatch, pci_class: str | None) -> list[str]:
+    """Fake sysfs without real directories (PCI addresses contain ':', illegal on Windows)."""
+    from tsc_iaas_info.services import storage
+
+    seen: list[str] = []
+
+    def read_class(pci_dir: PurePosixPath) -> str | None:
+        seen.append(pci_dir.name)
+        return pci_class
+
+    monkeypatch.setattr(storage, "_block_device_path", lambda name, root: DEVICE)
+    monkeypatch.setattr(storage, "_read_pci_class", read_class)
+    return seen
+
+
+def test_deepest_pci_address_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The controller (deepest PCI address) is inspected, not the root port."""
+    from tsc_iaas_info.services import storage
+
+    seen = _patch_sysfs(monkeypatch, "010400")
+    assert storage.pci_device_of(DEVICE) == ("0000:03:00.0", "010400")
+    assert seen == ["0000:03:00.0"]
+
+
+def test_pci_class_raid_controller_marks_candidate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A disk below a 0104xx PCI device is a RAID candidate."""
+    from tsc_iaas_info.services import storage
+
+    _patch_sysfs(monkeypatch, "010400")
+    result = storage.classify_system_disks([_disk("sda")], _Lspci(), 1)  # type: ignore[arg-type,list-item]
+    assert result[0]["_candidate"] is True
+
+
+def test_pci_class_sata_ahci_is_direct(monkeypatch: pytest.MonkeyPatch) -> None:
+    """0106xx without RAID in the lspci description stays direct."""
+    from tsc_iaas_info.services import storage
+
+    _patch_sysfs(monkeypatch, "010601")
+    ahci = _Lspci("0000:03:00.0 SATA controller: Intel AHCI")
+    assert storage.classify_system_disks([_disk("sda")], ahci, 1)[0]["_candidate"] is False  # type: ignore[arg-type,list-item]
+    raid = _Lspci("0000:03:00.0 SATA controller: Intel SATA Controller [RAID mode]")
+    assert storage.classify_system_disks([_disk("sda")], raid, 1)[0]["_candidate"] is True  # type: ignore[arg-type,list-item]
+
+
+def test_virtual_disk_is_direct_before_sysfs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Virtual disks are direct even if sysfs would say RAID."""
+    from tsc_iaas_info.services import storage
+
+    _patch_sysfs(monkeypatch, "010400")
+    disk = _disk("sda", model="Virtual disk")
+    assert storage.classify_system_disks([disk], _Lspci(), 1)[0]["_candidate"] is False  # type: ignore[arg-type,list-item]
+
+
+def test_keyword_fallback_only_without_pci_class(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without sysfs data the vendor keyword fallback applies."""
+    from tsc_iaas_info.services import storage
+
+    monkeypatch.setattr(storage, "_block_device_path", lambda name, root: None)
+    perc = _disk("sdb", model="PERC H730", serial=None)
+    plain = _disk("sdc", model="ST1")
+    result = storage.classify_system_disks([perc, plain], _Lspci(), 1)  # type: ignore[arg-type,list-item]
+    assert [d["_candidate"] for d in result] == [True, False]
+
+
+def test_merge_unmatched_candidate_rules() -> None:
+    """Unmatched candidates keep type raid only when they have a real identity."""
+    from tsc_iaas_info.services.storage import merge_disks
+
+    with_id = _disk("sda", _candidate=True)
+    without_id = _disk("sdb", _candidate=True, serial=None)
+    merged = merge_disks([], [with_id, without_id])  # type: ignore[list-item]
+    assert [d["type"] for d in merged] == ["raid"]
+
+
+def test_merged_output_always_has_type() -> None:
+    """Every storage[] record carries its type, and RAID type wins on a merge."""
+    from tsc_iaas_info.services.storage import merge_disks
+
+    raid = {"type": "raid", "serial": "S1", "wwn": None, "model": None, "size": 1.0,
+            "unit": "T", "ctl_no": 0, "enc": 252, "slot": 0, "interface": "SAS"}
+    system = _disk("sda", model="M1")
+    plain = _disk("sdb", serial="S2")
+    merged = merge_disks([raid], [system, plain])  # type: ignore[list-item]
+    assert [d["type"] for d in merged] == ["raid", "direct"]
+    assert merged[0]["model"] == "M1"
+    assert all("_name" not in d and "_candidate" not in d for d in merged)

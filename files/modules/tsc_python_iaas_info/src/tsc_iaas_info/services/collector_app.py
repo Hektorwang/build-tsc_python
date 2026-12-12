@@ -22,10 +22,17 @@ from .static_collector import (
     collect_management_metadata,
     collect_sn,
 )
-from .storage import collect_lsblk_disks, merge_disks
+from .storage import classify_system_disks, collect_lsblk_disks, merge_disks
 from .warnings import WarningBuilder
 
 LOGGER = get_logger()
+
+
+def _pd_label(enc: Any, slot: Any) -> str | None:
+    """Format a physical disk id as ``enc:slot`` (or just ``slot`` without enclosure)."""
+    if slot is None:
+        return None
+    return f"{enc}:{slot}" if enc is not None else str(slot)
 
 
 class CollectorApp:
@@ -61,6 +68,7 @@ class CollectorApp:
             tracker
         )
         doc["storage"] = merge_disks(raid_pds, self._collect_system_disks(tracker))
+        self._check_raid_identity(doc["storage"], tracker)
         doc["meta"] = self._meta(tracker)
         normalized = canonicalize_document(doc)
         if persist:
@@ -91,7 +99,7 @@ class CollectorApp:
             health.append(
                 HealthObject(
                     controller=item.get("ctl_no"),
-                    pd=item.get("slot"),
+                    pd=_pd_label(item.get("enc"), item.get("slot")),
                     vd=None,
                     state=normalize_text(item.get("state")),
                     state_desc=rule.state_desc,
@@ -125,10 +133,18 @@ class CollectorApp:
         }
         return canonicalize_document(doc)
 
+    def _check_raid_identity(self, disks: list[dict[str, Any]], tracker: DegradationTracker) -> None:
+        """RAID-managed disks must carry a controller number; otherwise degrade."""
+        if any(d.get("type") == "raid" and d.get("ctl_no") is None for d in disks):
+            tracker.add("required_field_collection_failed")
+
     def _collect_system_disks(self, tracker: DegradationTracker) -> list[dict[str, Any]]:
         """Collect system disks, degrading instead of failing the run."""
         try:
-            return collect_lsblk_disks(self.runner, self.config.timeouts.command_seconds)
+            timeout = self.config.timeouts.command_seconds
+            return classify_system_disks(
+                collect_lsblk_disks(self.runner, timeout), self.runner, timeout
+            )
         except (CommandError, OSError) as exc:
             LOGGER.warning("lsblk collection failed: {}", exc)
             tracker.add("required_field_collection_failed")
@@ -146,6 +162,8 @@ class CollectorApp:
         release = Path("/home/tsc/tsc_tools/release-note.md")
         if not release.is_file():
             release = self.package_root / "release-note.md"
+        if not release.is_file():
+            release = self.package_root.parent.parent / "release-note.md"
         try:
             for line in release.read_text(encoding="utf-8", errors="replace").splitlines():
                 if line.lstrip("# ").startswith("Version="):

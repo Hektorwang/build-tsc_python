@@ -49,3 +49,53 @@ def test_parse_hiraid_block_fixture() -> None:
     text = (FIXTURES / "hiraidadm/c0_show_blocks.txt").read_text(encoding="utf-8")
     pds, _ = parsers.parse_hiraid_table(text, 0)
     assert pds
+
+
+def test_storcli_degraded_exact_values() -> None:
+    """storcli PD/VD rows are split by whitespace and keep real values."""
+    text = (FIXTURES / "lsi/c0_show_degraded.txt").read_text(encoding="utf-8")
+    pds, vds = parsers.parse_storcli_show_all(text, 0)
+    assert [p["state"] for p in pds] == ["Onln", "Onln", "Onln", "Offln"]
+    assert pds[0]["enc"] == 252 and pds[0]["slot"] == 0
+    assert pds[0]["size"] == 3.637
+    assert pds[0]["model"] == "ST4000NM0023"
+    assert pds[0]["interface"] == "SAS"
+    assert vds == [{"controller": 0, "vd": "0/0", "state": "Dgrd"}]
+
+
+def test_storcli_rebuilding_state() -> None:
+    """Rebuild state is surfaced for the PD and Optl for the VD."""
+    text = (FIXTURES / "lsi/c0_show_rebuilding.txt").read_text(encoding="utf-8")
+    pds, vds = parsers.parse_storcli_show_all(text, 0)
+    assert pds[3]["state"] == "Rbld"
+    assert vds[0]["state"] == "Optl"
+
+
+def test_sas_parses_every_device_and_volume_id() -> None:
+    """Each physical device is a separate record; the IR volume id is kept."""
+    text = (FIXTURES / "sas3/display_failed.txt").read_text(encoding="utf-8")
+    pds, vds = parsers.parse_sas_display(text, 0)
+    assert [(p["slot"], p["state"], p["serial"]) for p in pds] == [
+        (0, "Ready", "W1234567"),
+        (1, "Failed", "W2345678"),
+    ]
+    assert pds[1]["wwn"] == "5000c5007e3a5678"
+    assert vds == [{"controller": 0, "vd": "1", "state": "Degraded"}]
+
+
+def test_adaptec_fields_complete() -> None:
+    """Adaptec PDs carry enclosure, slot, serial and size."""
+    text = (FIXTURES / "adaptec/getconfig_1_combined.txt").read_text(encoding="utf-8")
+    pds, _ = parsers.parse_adaptec_getconfig(text, 1)
+    assert pds[0]["serial"] == "W1234567"
+    assert (pds[0]["enc"], pds[0]["slot"]) == (0, 0)
+    assert pds[0]["size"] == 0.8574
+
+
+def test_hiraid_no_garbage_rows() -> None:
+    """Concatenated PD and VD tables yield exactly one PD and one VD."""
+    pd_text = (FIXTURES / "hiraidadm/c0_show_pdlist.txt").read_text(encoding="utf-8")
+    vd_text = (FIXTURES / "hiraidadm/c0_show_vdlist.txt").read_text(encoding="utf-8")
+    pds, vds = parsers.parse_hiraid_table(pd_text + vd_text, 0)
+    assert [p["state"] for p in pds] == ["online"]
+    assert [v["state"] for v in vds] == ["normal"]

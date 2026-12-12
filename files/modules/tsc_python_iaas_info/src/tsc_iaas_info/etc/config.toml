@@ -153,3 +153,11 @@ state_level = "info"
 [raid.pd_states."Unconfigured(good)"]
 state_desc = "unconfigured_good"
 state_level = "info"
+
+[raid.vd_states.normal]
+state_desc = "normal"
+state_level = "info"
+
+[raid.pd_states.Missing]
+state_desc = "missing"
+state_level = "critical"

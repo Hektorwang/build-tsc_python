@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -25,7 +26,7 @@ RAID_TOKENS = (
     "hiraid",
 )
 SAS3_TOKENS = ("sas3008", "sas3108", "sas3", "mpt3sas")
-TOOLS = ("sas3ircu", "sas2ircu", "storcli", "arcconf", "hiraidadm")
+TOOLS = ("sas3ircu", "sas2ircu", "storcli", "storcli64", "arcconf", "hiraidadm")
 
 ParseFunc = Callable[[str, int], tuple[list[dict[str, Any]], list[dict[str, Any]]]]
 
@@ -35,7 +36,7 @@ class VendorCommand:
     """One RAID vendor tool invocation."""
 
     tool: str
-    token: str
+    controller: int
     argv: list[str]
     parse: ParseFunc
 
@@ -53,6 +54,16 @@ class Sinks:
         self.vds.extend(vds)
 
 
+def _failure_identifier(exc: Exception) -> str:
+    """Map a failure to the stable degradation identifier."""
+    message = str(exc).lower()
+    if message.startswith("timeout"):
+        return "raid_tool_timeout"
+    if message.startswith("unavailable"):
+        return "raid_tool_not_found"
+    return "raid_tool_parse_failed"
+
+
 def _collect_command(
     runner: CommandRunner,
     timeout: int,
@@ -65,38 +76,61 @@ def _collect_command(
         output = runner.run(command.argv, timeout=timeout)
         lowered = output.lower()
         if "controller" not in lowered and "total" not in lowered and "status" not in lowered:
-            return
-        pds, vds = command.parse(output, 0)
+            raise ValueError("unrecognized output")
+        pds, vds = command.parse(output, command.controller)
         sinks.extend(pds, vds)
     except (CommandError, ValueError) as exc:
-        suffix = "timeout" if "timeout" in str(exc).lower() else "parse_failed"
-        tracker.add(f"raid_tool_{command.token}_{suffix}")
-        LOGGER.warning("RAID tool {} failed: {}", command.token, exc)
+        tracker.add(_failure_identifier(exc))
+        LOGGER.warning("RAID tool {} failed: {}", command.tool, exc)
 
 
-def _vendor_commands() -> list[VendorCommand]:
-    """Build the ordered list of vendor tool commands."""
-    return [
-        VendorCommand("sas2ircu", "sas2", ["sas2ircu", "0", "display"], parsers.parse_sas_display),
-        VendorCommand(
-            "storcli",
-            "storcli",
-            ["storcli", "/c0", "show", "all"],
+def _build_command(tool: str, controller: int) -> VendorCommand:
+    """Build the vendor command for one controller."""
+    if tool in ("sas2ircu", "sas3ircu"):
+        return VendorCommand(
+            tool, controller, [tool, str(controller), "display"], parsers.parse_sas_display
+        )
+    if tool in ("storcli", "storcli64"):
+        return VendorCommand(
+            tool,
+            controller,
+            [tool, f"/c{controller}", "show", "all"],
             parsers.parse_storcli_show_all,
-        ),
-        VendorCommand(
-            "arcconf",
-            "adaptec",
-            ["arcconf", "GETCONFIG", "0"],
+        )
+    if tool == "arcconf":
+        return VendorCommand(
+            tool,
+            controller,
+            ["arcconf", "GETCONFIG", str(controller)],
             parsers.parse_adaptec_getconfig,
-        ),
-        VendorCommand(
-            "hiraidadm",
-            "hiraid",
-            ["hiraidadm", "c0", "show", "all"],
-            parsers.parse_hiraid_table,
-        ),
-    ]
+        )
+    return VendorCommand(
+        tool, controller, ["hiraidadm", f"c{controller}", "show", "all"], parsers.parse_hiraid_table
+    )
+
+
+def _list_controllers(runner: CommandRunner, timeout: int, tool: str) -> list[int]:
+    """Enumerate controller numbers for a vendor tool, defaulting to one controller."""
+    default = [1] if tool == "arcconf" else [0]
+    try:
+        if tool in ("storcli", "storcli64"):
+            text = runner.run([tool, "show"], timeout=timeout)
+            match = re.search(r"(?:Controller Count|Number of Controllers)\s*=\s*(\d+)", text)
+            return list(range(int(match.group(1)))) if match and int(match.group(1)) else default
+        if tool in ("sas2ircu", "sas3ircu"):
+            text = runner.run([tool, "list"], timeout=timeout)
+            found = [int(m) for m in re.findall(r"^\s*(\d+)\s+SAS\w*", text, re.M)]
+            return found or default
+        if tool == "arcconf":
+            text = runner.run(["arcconf", "list"], timeout=timeout)
+            match = re.search(r"Controllers found:\s*(\d+)", text)
+            return list(range(1, int(match.group(1)) + 1)) if match and int(match.group(1)) else default
+        text = runner.run(["hiraidadm", "show", "allctrl"], timeout=timeout)
+        found = [int(m) for m in re.findall(r"Controller Id\s*\|\s*(\d+)", text)]
+        return found or default
+    except CommandError as exc:
+        LOGGER.debug("controller enumeration for {} failed: {}", tool, exc)
+        return default
 
 
 @dataclass
@@ -112,20 +146,13 @@ class RaidCollector:
         """Return (physical disks, virtual disks)."""
         sinks = Sinks()
         has_raid, has_sas3 = detect_hardware_evidence(self.runner, self.timeout)
-        available = {tool for tool in TOOLS if shutil.which(tool) is not None}
+        available = [tool for tool in TOOLS if shutil.which(tool) is not None]
+        if "storcli" in available and "storcli64" in available:
+            available.remove("storcli64")
 
         if has_sas3:
             if "sas3ircu" in available:
-                self._run(
-                    VendorCommand(
-                        "sas3ircu",
-                        "sas3",
-                        ["sas3ircu", "0", "display"],
-                        parsers.parse_sas_display,
-                    ),
-                    tracker,
-                    sinks,
-                )
+                self._run_tool("sas3ircu", tracker, sinks)
             else:
                 tracker.add("raid_tool_not_found")
             return sinks.pds, sinks.vds
@@ -136,14 +163,17 @@ class RaidCollector:
             tracker.add("raid_tool_not_found")
             return sinks.pds, sinks.vds
 
-        for command in _vendor_commands():
-            if command.tool in available:
-                self._run(command, tracker, sinks)
+        for tool in available:
+            if tool != "sas3ircu":
+                self._run_tool(tool, tracker, sinks)
         return sinks.pds, sinks.vds
 
-    def _run(self, command: VendorCommand, tracker: DegradationTracker, sinks: Sinks) -> None:
-        """Delegate one vendor command to the module-level runner."""
-        _collect_command(self.runner, self.timeout, command, tracker, sinks)
+    def _run_tool(self, tool: str, tracker: DegradationTracker, sinks: Sinks) -> None:
+        """Run one vendor tool against every controller it reports."""
+        for controller in _list_controllers(self.runner, self.timeout, tool):
+            _collect_command(
+                self.runner, self.timeout, _build_command(tool, controller), tracker, sinks
+            )
 
 
 def detect_hardware_evidence(runner: CommandRunner, timeout: int) -> tuple[bool, bool]:

@@ -40,20 +40,26 @@ class StaticCollector:
         return self._memory(tracker)
 
     def _system_info(self, tracker: DegradationTracker) -> dict[str, Any]:
-        required = {
-            "machine_type": ("ansible_virtualization_type", None),
-            "machine_architecture": ("ansible_architecture", None),
-            "product_name": ("ansible_product_name", None),
-            "manufacturer": ("ansible_distribution_vendor", None),
-            "os_distribution": ("ansible_distribution", None),
-            "os_kernel": ("ansible_kernel", None),
+        facts = self.facts
+        raw: dict[str, Any] = {
+            "machine_type": self._machine_type_raw(),
+            "machine_architecture": normalize_text(facts.get("ansible_architecture"))
+            or normalize_text(platform.machine()),
+            "product_name": normalize_text(facts.get("ansible_product_name"))
+            or self._dmi("product_name"),
+            "manufacturer": normalize_text(facts.get("ansible_system_vendor"))
+            or normalize_text(facts.get("ansible_distribution_vendor"))
+            or self._dmi("sys_vendor"),
+            "os_distribution": normalize_text(facts.get("ansible_distribution"))
+            or self._os_release_value("NAME"),
+            "os_kernel": normalize_text(facts.get("ansible_kernel"))
+            or normalize_text(platform.release()),
         }
-        result: dict[str, Any] = {key: None for key in required}
-        for key, (fact_key, _) in required.items():
-            value = normalize_text(self.facts.get(fact_key))
+        result: dict[str, Any] = dict(raw)
+        for key, value in raw.items():
             if value is None:
                 tracker.add("required_field_collection_failed")
-            result[key] = value
+                result[key] = None
 
         if result["machine_type"] is not None:
             value = str(result["machine_type"]).lower()
@@ -72,16 +78,46 @@ class StaticCollector:
             "os_service_mgr": "ansible_service_mgr",
         }
         for key, fact_key in optional.items():
-            result[key] = normalize_text(self.facts.get(fact_key))
+            result[key] = normalize_text(facts.get(fact_key))
 
         result["os_distribution_file_path"] = self._os_release_path()
-        if result["machine_architecture"] is None:
-            result["machine_architecture"] = normalize_text(platform.machine())
-        if result["os_kernel"] is None:
-            result["os_kernel"] = normalize_text(platform.release())
         if result["os_pkg_mgr"] is None:
             result["os_pkg_mgr"] = self._detect_pkg_mgr()
         return result
+
+    def _machine_type_raw(self) -> str | None:
+        """Return a string describing virtualization, or the product name as fallback.
+
+        A virtualization host (role ``host``) is physical even when its type is kvm/xen.
+        """
+        role = normalize_text(self.facts.get("ansible_virtualization_role"))
+        if role is not None and role.lower() == "host":
+            return "physical"
+        return normalize_text(self.facts.get("ansible_virtualization_type")) or self._dmi(
+            "product_name"
+        )
+
+    def _dmi(self, name: str) -> str | None:
+        """Read one DMI attribute from sysfs."""
+        try:
+            return normalize_text(
+                Path("/sys/class/dmi/id", name).read_text(encoding="utf-8", errors="replace")
+            )
+        except OSError:
+            return None
+
+    def _os_release_value(self, key: str) -> str | None:
+        """Read one KEY=value entry from os-release."""
+        path = self._os_release_path()
+        if path is None:
+            return None
+        try:
+            for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith(f"{key}="):
+                    return normalize_text(line.split("=", 1)[1].strip().strip('"'))
+        except OSError:
+            return None
+        return None
 
     def _os_release_path(self) -> str | None:
         for candidate in (Path("/etc/os-release"), Path("/usr/lib/os-release")):
@@ -110,6 +146,10 @@ class StaticCollector:
         return {"cpu_model": model, "cpu_cnt": cpu_count}
 
     def _cpu_socket_count(self) -> int | None:
+        """Physical socket count: ansible_processor_count first, lscpu as supplement."""
+        count = self.facts.get("ansible_processor_count")
+        if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+            return count
         try:
             output = self.runner.run(["lscpu"], timeout=self.timeout)
         except (CommandError, OSError) as exc:

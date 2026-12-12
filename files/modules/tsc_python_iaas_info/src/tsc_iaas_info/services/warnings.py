@@ -55,6 +55,8 @@ class WarningBuilder:
 
     def _apply_disk_changes(self, warning: dict[str, Any], runtime: Mapping[str, Any]) -> None:
         """Fill disk count change warnings."""
+        if not isinstance(self.history.get("storage"), list):
+            return
         current_storage = runtime.get("storage", {}).get("disks", [])
         history_storage = self.history.get("storage", [])
         current_raid = sum(1 for disk in current_storage if disk.get("type") == "raid")
@@ -68,6 +70,8 @@ class WarningBuilder:
 
     def _apply_hardware_changes(self, warning: dict[str, Any], runtime: Mapping[str, Any]) -> None:
         """Fill CPU and memory baseline change warnings."""
+        if not self.history:
+            return
         current_cpu = runtime.get("static_cpu") or {}
         history_cpu = self.history.get("cpu") or {}
         warning["cpu_model_changed"] = self._string_change(
@@ -78,6 +82,8 @@ class WarningBuilder:
         )
         history_memory = self.history.get("memory", [])
         current_memory = runtime.get("static_memory", [])
+        if not isinstance(history_memory, list) or not history_memory or not current_memory:
+            return
         warning["memory_slot_cnt_changed"] = self._number_change(
             len(history_memory), len(current_memory)
         )

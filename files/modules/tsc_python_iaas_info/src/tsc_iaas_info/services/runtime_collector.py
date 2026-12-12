@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
 
 from ..lib.tsc_logger import get_logger
-from .commands import CommandRunner
+from .commands import CommandError, CommandRunner
 from .degradation import DegradationTracker
 from .sn import normalize_text
 
@@ -57,20 +59,35 @@ class RuntimeCollector:
 
     def _memory(self, tracker: DegradationTracker) -> dict[str, Any]:
         try:
-            output = self.runner.run(["free", "-b"], timeout=self.timeout)
-            lines = output.splitlines()
-            mem = lines[1].split()
-            swap = lines[2].split()
-            m_total, m_used = int(mem[1]), int(mem[2])
-            s_total, s_used = int(swap[1]), int(swap[2])
+            try:
+                output = self.runner.run(["free", "-b"], timeout=self.timeout)
+                lines = output.splitlines()
+                mem, swap = lines[1].split(), lines[2].split()
+                values = (int(mem[1]), int(mem[2]), int(swap[1]), int(swap[2]))
+            except (CommandError, OSError, ValueError, IndexError) as exc:
+                LOGGER.debug("free failed, falling back to /proc/meminfo: {}", exc)
+                values = self._meminfo()
+            m_total, m_used, s_total, s_used = values
             return {
                 "ram": self._memory_block(m_total, m_used),
                 "swap": self._memory_block(s_total, s_used),
             }
-        except (ValueError, IndexError) as exc:
+        except (OSError, ValueError, KeyError) as exc:
             LOGGER.warning("memory runtime collection failed: {}", exc)
             tracker.add("required_field_collection_failed")
             return {"ram": self._empty_memory_block(), "swap": self._empty_memory_block()}
+
+    def _meminfo(self) -> tuple[int, int, int, int]:
+        """Read RAM/swap totals and used bytes from /proc/meminfo."""
+        info: dict[str, int] = {}
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            key, _, rest = line.partition(":")
+            parts = rest.split()
+            if parts:
+                info[key] = int(parts[0]) * 1024
+        total = info["MemTotal"]
+        available = info.get("MemAvailable", info["MemFree"])
+        return total, total - available, info["SwapTotal"], info["SwapTotal"] - info["SwapFree"]
 
     def _memory_block(self, total: int, used: int) -> dict[str, Any]:
         if total <= 0:
@@ -88,6 +105,8 @@ class RuntimeCollector:
     def _mountpoints(self, tracker: DegradationTracker) -> list[dict[str, Any]]:
         mounts = self.facts.get("ansible_mounts")
         if not isinstance(mounts, list):
+            mounts = self._mounts_fallback()
+        if not mounts:
             tracker.add("required_field_collection_failed")
             return []
         result: list[dict[str, Any]] = []
@@ -107,10 +126,42 @@ class RuntimeCollector:
                     "filesystem": normalize_text(mount.get("fstype")),
                     "size": size,
                     "inodes": inodes,
-                    "writable": self._writable(mount, target),
+                    "writable": self._writable(mount, target, tracker),
                 }
             )
         return result
+
+    def _mounts_fallback(self) -> list[dict[str, Any]]:
+        """Collect mounts with findmnt + statvfs when ansible_mounts is unavailable."""
+        try:
+            output = self.runner.run(
+                ["findmnt", "-rn", "-o", "TARGET,SOURCE,FSTYPE,OPTIONS"], timeout=self.timeout
+            )
+        except (CommandError, OSError) as exc:
+            LOGGER.debug("findmnt fallback failed: {}", exc)
+            return []
+        mounts: list[dict[str, Any]] = []
+        for line in output.splitlines():
+            parts = line.split()
+            if len(parts) < 4:
+                continue
+            target = parts[0].replace("\\x20", " ")
+            entry: dict[str, Any] = {
+                "mount": target,
+                "device": parts[1],
+                "fstype": parts[2],
+                "options": parts[3],
+            }
+            try:
+                stat = os.statvfs(target)
+                entry["size_total"] = stat.f_blocks * stat.f_frsize
+                entry["size_available"] = stat.f_bavail * stat.f_frsize
+                entry["inode_total"] = stat.f_files
+                entry["inode_available"] = stat.f_favail
+            except OSError:
+                pass
+            mounts.append(entry)
+        return mounts
 
     def _size_block(self, mount: Mapping[str, Any], tracker: DegradationTracker) -> dict[str, Any]:
         total = mount.get("size_total")
@@ -145,14 +196,29 @@ class RuntimeCollector:
             "used_percent": round(used / total * 100, 2),
         }
 
-    def _writable(self, mount: Mapping[str, Any], target: str) -> bool:
+    def _writable(self, mount: Mapping[str, Any], target: str, tracker: DegradationTracker) -> bool:
+        """Probe writability in a worker thread so a hung mount cannot block the run."""
         options = normalize_text(mount.get("options"))
-        if options is None or "rw" not in options:
+        if options is None or "rw" not in options.split(","):
             return False
-        path = Path(target)
-        if not path.is_dir():
+        outcome: dict[str, bool] = {}
+
+        def probe() -> None:
+            outcome["ok"] = self._probe_write(Path(target))
+
+        worker = threading.Thread(target=probe, daemon=True)
+        worker.start()
+        worker.join(self.timeout)
+        if worker.is_alive():
+            LOGGER.warning("writability probe for {} timed out", target)
+            tracker.add("required_field_collection_failed")
             return False
+        return outcome.get("ok", False)
+
+    def _probe_write(self, path: Path) -> bool:
         try:
+            if not path.is_dir():
+                return False
             with tempfile.NamedTemporaryFile(
                 prefix="tsc_iaas_info_", dir=path, delete=True
             ) as handle:
@@ -161,5 +227,5 @@ class RuntimeCollector:
                 handle.flush()
             return True
         except OSError as exc:
-            LOGGER.debug("mountpoint {} is not writable: {}", target, exc)
+            LOGGER.debug("mountpoint {} is not writable: {}", path, exc)
             return False
