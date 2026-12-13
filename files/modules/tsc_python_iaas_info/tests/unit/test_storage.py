@@ -31,6 +31,23 @@ def test_bytes_converted_to_decimal_tb() -> None:
     assert parse_lsblk(line)[0]["size"] == 1.0
 
 
+def test_human_units_and_reverse_order() -> None:
+    """Legacy lsblk fixtures: human-readable units and non-alphabetical order."""
+    text = (
+        'NAME="sdb" MODEL="SAMSUNG MZ7LH960" SERIAL="S3EVNX0K654321" SIZE="894.3G" '
+        'TYPE="disk" VENDOR="ATA     " TRAN="sata" WWN="0x5002538e40a1b2c4"\n'
+        'NAME="sda" MODEL="SAMSUNG MZ7LH960" SERIAL="S3EVNX0K123456" SIZE="894.3G" '
+        'TYPE="disk" VENDOR="ATA     " TRAN="sata" WWN="0x5002538e40a1b2c3"\n'
+        'NAME="sdd" MODEL="Generic Flash" SERIAL="FTP0001" SIZE="966.4M" '
+        'TYPE="disk" VENDOR="SanDisk " TRAN="usb" WWN=""'
+    )
+    disks = parse_lsblk(text)
+    assert [d["_name"] for d in disks] == ["sdb", "sda", "sdd"]
+    assert disks[0]["size"] == pytest.approx(0.8943)
+    assert disks[2]["size"] == pytest.approx(0.001, abs=1e-4)
+    assert disks[2]["interface"] == "usb"
+
+
 DEVICE = PurePosixPath(
     "/sys/devices/pci0000:00/0000:00:01.0/0000:03:00.0/host0/target0:0:0/0:0:0:0/block/sda"
 )
@@ -116,12 +133,17 @@ def test_keyword_fallback_only_without_pci_class(monkeypatch: pytest.MonkeyPatch
     assert [d["_candidate"] for d in result] == [True, False]
 
 
-def test_merge_unmatched_candidate_rules() -> None:
-    """Unmatched candidates keep type raid only when they have a real identity."""
+def test_merge_unmatched_candidate_keeps_identityless_disk() -> None:
+    """Unmatched RAID/HBA candidates stay in storage even without serial/wwn.
+
+    A disk behind a RAID controller is still a physical disk (requirement 2.2.4
+    step 5); missing identity is a field-level degradation, not a reason to drop
+    the disk from the asset list.
+    """
     with_id = _disk("sda", _candidate=True)
-    without_id = _disk("sdb", _candidate=True, serial=None)
+    without_id = _disk("sdb", _candidate=True, serial=None, wwn=None)
     merged = merge_disks([], [with_id, without_id])
-    assert [d["type"] for d in merged] == ["raid"]
+    assert [d["type"] for d in merged] == ["raid", "raid"]
 
 
 def test_lsblk_record_without_size_is_skipped() -> None:

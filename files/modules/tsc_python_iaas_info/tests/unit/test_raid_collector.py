@@ -48,14 +48,35 @@ def test_multiple_controllers_are_collected() -> None:
         }
     )
     tracker = DegradationTracker()
-    pds, vds = collector.RaidCollector(runner, 5).collect(tracker)
+    raid = collector.RaidCollector(runner, 5)
+    pds, vds = raid.collect(tracker)
     assert {p["ctl_no"] for p in pds} == {0, 1}
     assert {v["controller"] for v in vds} == {0, 1}
     assert not tracker.as_list()
+    assert "### storcli /c0 show all" in raid.output_text
+    assert "### storcli /c1 show all" in raid.output_text
+
+
+def test_raw_output_is_reset_between_runs() -> None:
+    """A reused collector records only the latest run's command output."""
+    runner = _FakeRunner(
+        {
+            ("lspci",): "RAID bus controller: LSI MegaRAID",
+            ("storcli", "show"): "Number of Controllers = 1",
+            ("storcli", "/c0", "show", "all"): _read("c0_show_healthy.txt"),
+        }
+    )
+    raid = collector.RaidCollector(runner, 5)
+    raid.collect(DegradationTracker())
+    first = raid.output_text
+    raid.collect(DegradationTracker())
+    second = raid.output_text
+    assert first == second
+    assert second.count("### storcli /c0 show all") == 1
 
 
 def test_timeout_uses_stable_identifier() -> None:
-    """A vendor tool timeout is recorded as raid_tool_timeout."""
+    """A vendor tool timeout is recorded as raid_tool_timeout and archived."""
     runner = _FakeRunner(
         {
             ("lspci",): "RAID bus controller: LSI MegaRAID",
@@ -64,8 +85,27 @@ def test_timeout_uses_stable_identifier() -> None:
         }
     )
     tracker = DegradationTracker()
-    collector.RaidCollector(runner, 5).collect(tracker)
+    raid = collector.RaidCollector(runner, 5)
+    raid.collect(tracker)
     assert tracker.as_list() == ["raid_tool_timeout"]
+    assert "### storcli /c0 show all" in raid.output_text
+    assert "ERROR: timeout: storcli" in raid.output_text
+
+
+def test_controller_enumeration_failure_degrades() -> None:
+    """A failed controller enumeration is a RAID tool failure, not silent."""
+    runner = _FakeRunner(
+        {
+            ("lspci",): "RAID bus controller: LSI MegaRAID",
+            ("storcli", "show"): CommandError("timeout: storcli show"),
+            ("storcli", "/c0", "show", "all"): _read("c0_show_healthy.txt"),
+        }
+    )
+    tracker = DegradationTracker()
+    raid = collector.RaidCollector(runner, 5)
+    raid.collect(tracker)
+    assert tracker.as_list() == ["raid_tool_timeout"]
+    assert "ERROR: timeout: storcli show" in raid.output_text
 
 
 def test_unrecognized_output_is_parse_failure() -> None:
@@ -78,8 +118,11 @@ def test_unrecognized_output_is_parse_failure() -> None:
         }
     )
     tracker = DegradationTracker()
-    collector.RaidCollector(runner, 5).collect(tracker)
+    raid = collector.RaidCollector(runner, 5)
+    raid.collect(tracker)
     assert tracker.as_list() == ["raid_tool_parse_failed"]
+    assert "garbage" in raid.output_text
+    assert "ERROR: unrecognized output" in raid.output_text
 
 
 def test_raid_evidence_without_tools_degrades(monkeypatch: pytest.MonkeyPatch) -> None:

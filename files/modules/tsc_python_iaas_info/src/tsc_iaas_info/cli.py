@@ -41,8 +41,6 @@ def build_parser() -> argparse.ArgumentParser:
     metadata.add_argument("--sn")
 
     parser.add_argument("--runtime", action="store_true")
-    parser.add_argument("--pretty", action="store_true")
-    parser.add_argument("--stdout", action="store_true")
     parser.add_argument("--cpu_threshold", type=threshold)
     parser.add_argument("--memory_threshold", type=threshold)
     parser.add_argument("--storage_threshold", type=threshold)
@@ -84,10 +82,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.runtime:
             doc = app.run_runtime()
         else:
-            doc = app.run_static(args, persist=not args.stdout)
+            doc = app.run_static(args)
     except ValueError as exc:
         # Fatal input error (e.g. blacklisted explicit SN): message on stderr, stdout stays empty.
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    print(json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=2 if args.pretty else None))
+    print(json.dumps(doc, ensure_ascii=False, sort_keys=True))
     return 0

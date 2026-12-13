@@ -100,10 +100,11 @@ def merge_disks(
         if index in used:
             continue
         if system_disk.get("_candidate"):
-            # Behind a RAID/HBA controller but unmatched by the vendor tool. A disk with
-            # a real identity is a RAID-managed disk; anything else is a virtual drive.
-            if system_disk.get("serial") is None and system_disk.get("wwn") is None:
-                continue
+            # Behind a RAID/HBA controller but unmatched by the vendor tool. Even
+            # without serial/wwn it is still a RAID-managed physical disk (requirement
+            # 2.2.4 step 5: RAID/HBA-managed disks including JBOD are `raid`), not
+            # something to drop silently. Missing identity is handled by the storage
+            # field degradation checks, not by omitting the disk.
             record = _disk_skeleton(system_disk)
             record["type"] = "raid"
             result.append(record)

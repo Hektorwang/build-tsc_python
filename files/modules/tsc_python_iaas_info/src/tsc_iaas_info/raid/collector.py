@@ -56,15 +56,25 @@ class VendorCommand:
 
 @dataclass
 class Sinks:
-    """Accumulator for parsed PD/VD records."""
+    """Accumulator for parsed PD/VD records and raw vendor command output."""
 
     pds: list[dict[str, Any]] = field(default_factory=list)
     vds: list[dict[str, Any]] = field(default_factory=list)
+    output: list[str] = field(default_factory=list)
 
     def extend(self, pds: list[dict[str, Any]], vds: list[dict[str, Any]]) -> None:
         """Add parsed records to the accumulators."""
         self.pds.extend(pds)
         self.vds.extend(vds)
+
+    def record(self, argv: list[str], body: str) -> None:
+        """Append one vendor command and its raw output to the archive text."""
+        self.output.append(f"### {' '.join(argv)}\n{body.rstrip()}\n\n")
+
+    @property
+    def output_text(self) -> str:
+        """Raw vendor command output recorded by the collection run."""
+        return "".join(self.output)
 
 
 def _failure_identifier(exc: Exception) -> str:
@@ -87,12 +97,16 @@ def _collect_command(
     """Run one vendor tool and extend the sinks with parsed records."""
     try:
         output = runner.run(command.argv, timeout=timeout)
+        # Record before parsing so unparseable output stays available for
+        # diagnosis even when the command fails the marker check.
+        sinks.record(command.argv, output)
         lowered = output.lower()
         if not any(marker in lowered for marker in OUTPUT_MARKERS):
             raise ValueError("unrecognized output")
         pds, vds = command.parse(output, command.controller)
         sinks.extend(pds, vds)
     except (CommandError, ValueError) as exc:
+        sinks.record(command.argv, f"ERROR: {exc}")
         tracker.add(_failure_identifier(exc))
         LOGGER.warning("RAID tool {} failed: {}", command.tool, exc)
 
@@ -122,32 +136,42 @@ def _build_command(tool: str, controller: int) -> VendorCommand:
     )
 
 
-def _list_controllers(runner: CommandRunner, timeout: int, tool: str) -> list[int]:
-    """Enumerate controller numbers for a vendor tool, defaulting to one controller."""
+def _list_controllers(
+    runner: CommandRunner,
+    timeout: int,
+    tool: str,
+    sinks: Sinks,
+    tracker: DegradationTracker,
+) -> list[int]:
+    """Enumerate controller numbers for a vendor tool, defaulting to one controller.
+
+    A failure here is a RAID tool failure (timeout / unavailable / nonzero exit)
+    and must be recorded as degradation even though the run continues against the
+    default controller list.
+    """
     default = [1] if tool == "arcconf" else [0]
+    if tool in ("storcli", "storcli64"):
+        argv, pattern = [tool, "show"], r"(?:Controller Count|Number of Controllers)\s*=\s*(\d+)"
+    elif tool in ("sas2ircu", "sas3ircu"):
+        argv, pattern = [tool, "list"], r"^\s*(\d+)\s+SAS\w*"
+    elif tool == "arcconf":
+        argv, pattern = ["arcconf", "list"], r"Controllers found:\s*(\d+)"
+    else:
+        argv, pattern = ["hiraidadm", "show", "allctrl"], r"Controller Id\s*\|\s*(\d+)"
     try:
-        if tool in ("storcli", "storcli64"):
-            text = runner.run([tool, "show"], timeout=timeout)
-            match = re.search(r"(?:Controller Count|Number of Controllers)\s*=\s*(\d+)", text)
-            return list(range(int(match.group(1)))) if match and int(match.group(1)) else default
-        if tool in ("sas2ircu", "sas3ircu"):
-            text = runner.run([tool, "list"], timeout=timeout)
-            found = [int(m) for m in re.findall(r"^\s*(\d+)\s+SAS\w*", text, re.M)]
-            return found or default
-        if tool == "arcconf":
-            text = runner.run(["arcconf", "list"], timeout=timeout)
-            match = re.search(r"Controllers found:\s*(\d+)", text)
-            return (
-                list(range(1, int(match.group(1)) + 1))
-                if match and int(match.group(1))
-                else default
-            )
-        text = runner.run(["hiraidadm", "show", "allctrl"], timeout=timeout)
-        found = [int(m) for m in re.findall(r"Controller Id\s*\|\s*(\d+)", text)]
-        return found or default
+        text = runner.run(argv, timeout=timeout)
     except CommandError as exc:
-        LOGGER.debug("controller enumeration for {} failed: {}", tool, exc)
+        sinks.record(argv, f"ERROR: {exc}")
+        tracker.add(_failure_identifier(exc))
+        LOGGER.warning("controller enumeration for {} failed: {}", tool, exc)
         return default
+    sinks.record(argv, text)
+    numbers = [int(number) for number in re.findall(pattern, text, re.M)]
+    if tool in ("storcli", "storcli64", "arcconf"):
+        # These tools report a controller count; arcconf numbers from 1.
+        base = 1 if tool == "arcconf" else 0
+        return list(range(base, base + numbers[0])) if numbers else default
+    return numbers or default
 
 
 @dataclass
@@ -156,12 +180,18 @@ class RaidCollector:
 
     runner: CommandRunner
     timeout: int
+    _sinks: Sinks = field(default_factory=Sinks, init=False, repr=False)
+
+    @property
+    def output_text(self) -> str:
+        """Raw vendor command output recorded by the most recent collection."""
+        return self._sinks.output_text
 
     def collect(
         self, tracker: DegradationTracker
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Return (physical disks, virtual disks)."""
-        sinks = Sinks()
+        sinks = self._sinks = Sinks()
         has_raid, has_sas3 = detect_hardware_evidence(self.runner, self.timeout)
         available = [tool for tool in TOOLS if shutil.which(tool) is not None]
         if "storcli" in available and "storcli64" in available:
@@ -187,7 +217,8 @@ class RaidCollector:
 
     def _run_tool(self, tool: str, tracker: DegradationTracker, sinks: Sinks) -> None:
         """Run one vendor tool against every controller it reports."""
-        for controller in _list_controllers(self.runner, self.timeout, tool):
+        controllers = _list_controllers(self.runner, self.timeout, tool, sinks, tracker)
+        for controller in controllers:
             _collect_command(
                 self.runner, self.timeout, _build_command(tool, controller), tracker, sinks
             )

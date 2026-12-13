@@ -1,5 +1,15 @@
 # Release Note
 
+## Version=1.0.0
+
+1. feat(mount): 挂载点按来源属性分类，仅采集 `/dev/*` 本地块设备（排除 `/dev/loop*`、`/dev/sr*`），ZFS 数据集来源视为本地；网络存储、光盘、伪文件系统挂载点不采集、不告警，全部被过滤时不写降级。
+2. refactor(raid): 状态归一改为 `[[raid.state_rules]]` 穷举别名表，VD/PD 共用 `normalize_state`（strip + casefold 精确匹配）；补齐旧 state_map 覆盖的 Critical/Removed/Absent/Dead/Fault/Error/Block/Bad/Copyback/Reconstruct 等状态；重复别名加载时报错；未命中仍为 unknown/warning。
+3. chore(deps): 移除未使用的 jsonschema 依赖（模块 pyproject 与 requirements.in/txt）。
+4. fix(persistence): 历史基线读取跟随 `CollectorApp.log_dir`，不再固定读取生产默认路径。
+5. docs: 新增 README-zh_CN；README usage 改为 `tsc --iaas_info`（name 强制属性，去 tsc_ 前缀，随 tsc_tools 2.2.0 生效）；GLOSSARY 新增本地存储/网络存储/光盘挂载点术语；新增 parity-checklist 与 ADR-0002/0003。
+6. test: 新增真实格式 SAS3 fixture（`Size (in MB)` + `2:0`，synthetic，待真实回显替换）、lsblk 人类单位/乱序用例、状态归一覆盖与重复别名用例。
+7. feat(raid): RAID 厂商命令原始输出按次归档为 `raid_<epoch>.txt`（与 `facts_*.json` 同目录，纯文本、不去重），与 facts 共用 retention=180；命令失败或解析失败也保留原始输出与错误信息，归档写失败只告警、不中断采集。
+
 ## Version=0.1.0
 
 1. feat(static): 完成 Linux 静态资产采集——以 Ansible fact 为主（归档 `facts_<epoch>.json`，保留最近 180 份），DMI/sysfs/os-release 回退；输出 CPU、内存、OS、厂商、机器类型、SN 与存储字段；SN 按命令行、历史 JSON、Ansible fact、DMI 优先级处理并支持黑名单；合同号/位置支持命令行与历史继承。

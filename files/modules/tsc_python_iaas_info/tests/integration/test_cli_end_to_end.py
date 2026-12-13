@@ -13,7 +13,14 @@ from tsc_iaas_info import cli
 from tsc_iaas_info.models.document import WARNING_KEYS
 from tsc_iaas_info.services import collector_app, runtime_collector
 from tsc_iaas_info.services.runtime_collector import RuntimeCollector
-from tests.unit._fakes import FREE_95, LSBLK_VM, STATIC_FACTS, MapRunner, patch_environment
+from tests.unit._fakes import (
+    FREE_95,
+    LSCPU_VM,
+    LSBLK_VM,
+    STATIC_FACTS,
+    MapRunner,
+    patch_environment,
+)
 
 
 @pytest.fixture(name="env")
@@ -34,7 +41,7 @@ def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         ],
     )
     patch_environment(monkeypatch, facts, {})
-    runner = MapRunner({"lsblk": LSBLK_VM, "free": FREE_95})
+    runner = MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM, "free": FREE_95})
     monkeypatch.setattr(cli, "SubprocessRunner", lambda: runner)
     monkeypatch.setattr(cli, "configure_logging", lambda: None)
     samples = iter([[100, 0, 100, 700, 100, 0, 0, 0, 0, 0], [200, 0, 200, 800, 100, 0, 0, 0, 0, 0]])
@@ -47,10 +54,23 @@ def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(collector_app, "persist_static", no_persist)
 
 
-@pytest.mark.usefixtures("env")
-def test_static_run_prints_pure_json(capsys: pytest.CaptureFixture[str]) -> None:
-    """stdout of a static run is a single JSON document without warning."""
-    assert cli.main(["--stdout", "--contract_no", "contract-2026-cz-3", "--location", "roomA"]) == 0
+def test_static_run_prints_pure_json(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """stdout of a static run is a single compact JSON document without warning."""
+    facts = dict(STATIC_FACTS)
+    patch_environment(monkeypatch, facts, {})
+    runner = MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM})
+    monkeypatch.setattr(cli, "SubprocessRunner", lambda: runner)
+    monkeypatch.setattr(cli, "configure_logging", lambda: None)
+    # Static mode always persists; redirect it away from the production path.
+    original_init = collector_app.CollectorApp.__init__
+
+    def init_with_tmp(self: Any, config: Any, package_root: Any, runner: Any) -> None:
+        original_init(self, config, package_root, runner, log_dir=tmp_path)
+
+    monkeypatch.setattr(collector_app.CollectorApp, "__init__", init_with_tmp)
+    assert cli.main(["--contract_no", "contract-2026-cz-3", "--location", "roomA"]) == 0
     out = capsys.readouterr().out
     doc = json.loads(out)
     assert doc["contract_no"] == "contract-2026-cz-3"

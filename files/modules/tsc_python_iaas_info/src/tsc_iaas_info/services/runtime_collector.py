@@ -17,6 +17,34 @@ from .sn import normalize_text
 
 LOGGER = get_logger()
 
+# Only local block devices are collected. Network mounts (server:/path,
+# //server/share, user@host:/path), pseudo filesystems (tmpfs, overlay, proc)
+# and optical or loop devices are excluded by their source attribute, so a
+# new or unknown filesystem type cannot slip through a stale type blacklist.
+_LOCAL_SOURCE_PREFIX = "/dev/"
+_EXCLUDED_SOURCE_PREFIXES = ("/dev/loop", "/dev/sr")
+# ZFS is local storage whose source is a dataset name rather than a /dev path.
+_LOCAL_NON_BLOCK_FILESYSTEMS = frozenset({"zfs"})
+
+
+def _is_local_mount(filesystem: str | None, source: str | None) -> bool:
+    """Return whether a mount comes from local storage.
+
+    Classification uses the mount source attribute rather than a filesystem
+    type blacklist. A missing source is kept so the existing degradation path
+    can report it. ``none`` is treated as a local source: it commonly appears
+    for LVM/device-mapper mounts whose backing device is not exposed as a
+    ``/dev`` path by some kernels or Ansible versions, and those mounts are
+    typically the root disk that must not be dropped from collection.
+    """
+    if source is None or source == "none":
+        return True
+    if source.startswith(_EXCLUDED_SOURCE_PREFIXES):
+        return False
+    if source.startswith(_LOCAL_SOURCE_PREFIX):
+        return True
+    return filesystem is not None and filesystem.lower() in _LOCAL_NON_BLOCK_FILESYSTEMS
+
 
 class RuntimeCollector:
     """Collect runtime resource usage."""
@@ -119,6 +147,8 @@ class RuntimeCollector:
                 continue
             source = normalize_text(mount.get("device"))
             filesystem = normalize_text(mount.get("fstype"))
+            if not _is_local_mount(filesystem, source):
+                continue
             if source is None or filesystem is None:
                 tracker.add("required_field_collection_failed")
             size = self._size_block(mount, tracker)

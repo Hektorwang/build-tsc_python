@@ -35,14 +35,15 @@ class HealthObject:
         return result
 
 
-def map_state(raw: str | None, rules: Mapping[str, StateRule]) -> StateRule:
-    """Map a raw vendor state to a configured rule."""
+UNKNOWN_STATE = StateRule(state="unknown", state_desc="unknown", state_level="warning")
+
+
+def normalize_state(raw: str | None, rules: Mapping[str, StateRule]) -> StateRule:
+    """Map a raw vendor state to a configured rule.
+
+    Matching is exact after strip and case folding. VD and PD share the same
+    rule index. An unmatched state is unknown/warning, never info.
+    """
     if raw is None:
-        return StateRule(state_desc="unknown", state_level="warning", state="unknown")
-    normalized = raw.strip().lower()
-    if normalized in rules:
-        return rules[normalized]
-    for key, rule in rules.items():
-        if key.lower() == normalized:
-            return rule
-    return StateRule(state_desc="unknown", state_level="warning", state="unknown")
+        return UNKNOWN_STATE
+    return rules.get(raw.strip().lower(), UNKNOWN_STATE)

@@ -65,7 +65,6 @@
 # 已废弃: ansible==2.9.27 无法在 python 3.13 下工作, 改用 ansible-core
 ansible-core
 asyncssh
-jsonschema
 pexpect
 psutil
 watchdog

@@ -8,6 +8,7 @@ __pycache__
 /.buildx-cache
 /log
 /.mypy_cache
+.coverage
 /build.conf
 !.gitignore
 /.build.lock

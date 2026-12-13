@@ -1,8 +1,15 @@
 # tsc_python_iaas_info 模块完成情况评估
 
-> 评估日期：2026-12-12
+> 评估日期：2026-12-12（初始评估）；后续进展以第 5 节各日期记录为准
 > 评估方式：将 `requirements.md` 与 `files/modules/tsc_python_iaas_info/src/tsc_iaas_info/` 源码逐条对照，并用仓库 `fixtures/vendor` 下的样例输出实际运行 RAID 解析器。
 > 说明：pytest 未能在评估环境中运行（执行环境禁止启动子进程），测试结论来自代码阅读。
+
+## 0. 模块边界声明
+
+- 本模块是**独立的 Linux IaaS 信息采集工具**，位于 `files/modules/tsc_python_iaas_info`，不属于 `tsc_cmdb`，也不依赖 CMDB 的数据模型、数据库或服务。
+- 用户入口是 `tsc --iaas_info`；命令名不带 `tsc_` 前缀（见 `docs/adr/0003`）。模块名仍是 `tsc_python_iaas_info`。
+- 采集结果输出为纯 JSON；静态模式自行落盘到 `/var/log/tsc/tsc_iaas_info/`。本模块不向任何远端服务上报，后续由 CMDB 侧把该 JSON 作为数据源读取。
+- 第 2 节的表格是 2026-12-12 初始评估快照，其中标记为未完成或偏离的条目，多数已在第 5 节后续轮次修复；以第 5 节为准。
 
 ## 1. 总体结论
 
@@ -304,4 +311,45 @@ cd files/modules/tsc_python_iaas_info
   - 内存 MB → GB 按 1024 换算（与需求示例 16384 MB → 16G 吻合）。
 - 已记录、暂不处理：HiRAID 的 `show all` 输出本身不含 PD serial/WWN（仅在逐盘 `c0/eN/sN show` 中提供）。按需求这两个字段可选、无值写 `null`，因此未增加逐盘查询；若现场要求 RAID 盘与 lsblk 必须合并，需要再评估逐盘查询成本。
 - 运维提示：旧版本落盘的静态历史文件没有 `type` 字段，不会被历史回填采用；首次运行前建议清理 `/var/log/tsc/tsc_iaas_info/` 下旧文件或重新执行一次静态采集。
-- 运维提示：只读 ISO 挂载点（如 `/mnt`、`/media` 的 iso9660）使用率天然为 100%，按需求会触发 `storage_usage` 和 `storage_unwritable`；如不希望告警，应在 Zabbix 侧按挂载点过滤。
+- 已调整（2026-12-12）：挂载点按来源属性分类，只采集 `/dev/*` 本地块设备（排除 `/dev/loop*`、`/dev/sr*`），ZFS 数据集来源作为本地例外；网络存储、光盘、伪文件系统挂载点不采集、不告警，`storage.mountpoint` 只保留本地存储。
+- 已修复（2026-12-12）：历史基线读取跟随 `CollectorApp.log_dir`，不再固定读取 `/var/log/tsc/tsc_iaas_info`。
+
+### 2026-12-12 参数验证
+
+- CLI 全部参数已逐项实跑：`--contract_no`、`--location`、`--sn`、`--runtime`、`--pretty`、`--stdout`、三个阈值参数。
+- 非法组合与非法值均以退出码 2 拒绝：runtime 混用元数据、非 runtime 使用阈值、阈值越界/非整数、空串/纯空白元数据、黑名单 SN。
+- 过滤后当前主机 runtime 仅采集 `/boot`、`/`、`/home`，`storage_usage`、`inode_usage`、`storage_unwritable` 均为 `null`。
+- 质量门禁：139 passed，覆盖率 89.97%，mypy strict 43 文件无问题，pylint 10.00/10，black 43 文件通过。
+
+### 2026-12-13 RAID 命令输出归档
+
+- `RaidCollector` 每次采集记录厂商命令的原始输出（控制器枚举 + 各控制器详情，含 `ERROR:` 行），经 `CollectorApp.raid_archive` 落盘为 `raid_<epoch>.txt`，与 `facts_*.json` 同目录。
+- 纯文本、不去重；同一秒多次采集顺延 epoch；轮转保留最近 180 份，与 fact 归档共用 `facts.retention`。
+- 无 RAID 卡或无厂商命令输出时不写文件；归档写失败只记日志，不写 `meta.degraded`，不影响采集结果。
+- requirements 6.5 与"Ansible fact 管理"节后新增 RAID 归档验收条款。
+- 质量门禁：161 passed，覆盖率 90.51%，mypy strict 45 文件无问题，pylint 10.00/10，black 45 文件通过。真机冒烟：非 RAID 虚机静态 + runtime 均正常，不产生 `raid_*.txt`，`meta.degraded` 为空。
+
+### 2026-12-13 ADR 复核与 Python 侧落地
+
+- ADR-0001 复核：架构决策 2 被 ADR-0002 取代（保留手写解析器，状态归一改为穷举别名表，移除 jsonschema）；决策 4 被 ADR-0003 修订（name 强制、去 tsc_ 前缀、不保留旧命令）。
+- 状态归一：`[[raid.state_rules]]` 穷举别名 + `normalize_state`，VD/PD 共用；补齐旧 state_map 覆盖；重复别名 fatal；未命中 unknown/warning。
+- 版本：模块与 build-tsc_python 均为 1.0.0；依赖下限待 tsc_tools 2.2.0 发布时抬升。
+- 新增：README-zh_CN、parity-checklist、synthetic SAS3 真实格式 fixture、GLOSSARY 挂载点术语。
+- 质量门禁：152 passed，覆盖率 89.86%，mypy strict 43 文件无问题，pylint 10.00/10，black 43 文件通过。
+- 待办：真实 SAS3 回显替换 synthetic fixture；parity 清单剩余项（RAG 去重、回迁机制）清零；tsc_tools 2.2.0 发布后抬升本包依赖下限。
+- 已完成（2026-12-13）：tsc_tools 2.2.0（name 强制、存量模块补 name、删除旧 v1/v2）实现并通过沙箱验证；RAID 厂商命令原始输出归档（`raid_<epoch>.txt`，不去重、180 份、纯文本）。
+
+### 2026-12-14 需求裁决落地与边界确认
+
+依据本轮逐条裁决，实现与文档已对齐：
+
+- 命令名为 `tsc --iaas_info`，不保留旧命令名；删除 `--pretty` / `--stdout`，静态 JSON 始终紧凑输出并落盘。
+- `cpu_cnt` 取 `lscpu Socket(s)` 物理插槽数，物理机与虚拟机同一口径；历史 SN 黑名单判断不变。
+- `manufacturer` 优先 `ansible_system_vendor`，`ansible_distribution_vendor` 为次选；内存 MB→GB 按 1024；磁盘容量按十进制。
+- RAID 枚举命令失败写降级；无标识候选盘不再静默丢弃，输出为 `type=raid`；`Foreign` 独立映射为 `state_desc: foreign`。
+- 历史回退路径统一走 `normalize_text`；历史回填成功后清除对应字段降级；空内存插槽不降级；`source="none"` 视为本地有效值。
+- runtime 输出增加 `storage.count`（`raid` / `direct`）。
+- 文档新增 `docs/adr/0001`～`0003`；GLOSSARY 增补“模块名/命令名”“容量换算口径”；parity 清单已按真实回显与同步发布口径清零；RPM 依赖下限抬到 `tsc_tools >= 2.2.0`。
+- 本模块边界：独立采集工具，非 CMDB 内部模块；输出 JSON 供后续 CMDB 侧消费。
+
+质量门禁：161 passed，覆盖率 91.09%，mypy strict 45 文件无问题，pylint 10.00/10，black 45 文件通过，`git diff --check` 通过。

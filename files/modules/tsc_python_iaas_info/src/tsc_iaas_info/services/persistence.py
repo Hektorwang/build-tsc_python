@@ -10,7 +10,14 @@ from typing import Any
 from ..models.document import canonical_json, canonicalize_document
 
 LOG_DIR = Path("/var/log/tsc/tsc_iaas_info")
-STATIC_LINK = LOG_DIR / "tsc_iaas_info.json"
+
+
+def static_link(log_dir: Path = LOG_DIR) -> Path:
+    """Return the stable static document link for a log directory."""
+    return log_dir / "tsc_iaas_info.json"
+
+
+STATIC_LINK = static_link()
 
 
 def load_history(path: Path = STATIC_LINK) -> tuple[dict[str, Any] | None, bool]:
@@ -69,7 +76,7 @@ def _target_for(log_dir: Path, stamp: int, normalized: dict[str, Any]) -> Path:
 def persist_static(doc: dict[str, Any], log_dir: Path = LOG_DIR) -> Path:
     """Write a timestamped static file and update the stable symlink."""
     log_dir.mkdir(parents=True, exist_ok=True)
-    link = log_dir / "tsc_iaas_info.json"
+    link = static_link(log_dir)
     normalized = canonicalize_document(doc)
     target = _target_for(log_dir, int(time.time()), normalized)
     target.write_text(canonical_json(normalized) + "\n", encoding="utf-8")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 from datetime import datetime
 from pathlib import Path
@@ -20,6 +21,7 @@ from tsc_iaas_info.services.static_collector import StaticCollector
 from tsc_iaas_info.services.storage import DISK_FIELDS
 from tests.unit._fakes import (
     FREE_95,
+    LSCPU_VM,
     LSBLK_VM,
     PACKAGE_ROOT,
     STATIC_FACTS,
@@ -28,6 +30,7 @@ from tests.unit._fakes import (
     make_args,
     patch_environment,
 )
+from tests.unit.test_raid_collector import _FakeRunner
 
 CPU_BEFORE = [100, 0, 100, 700, 100, 0, 0, 0, 0, 0]
 CPU_AFTER = [200, 0, 200, 800, 100, 0, 0, 0, 0, 0]  # delta total 300, idle 100
@@ -53,6 +56,7 @@ class _StubRaidCollector:
 
     pds: list[dict[str, Any]] = []
     vds: list[dict[str, Any]] = []
+    output_text: str = ""
 
     def __init__(self, _runner: Any, _timeout: int) -> None:
         pass
@@ -62,11 +66,17 @@ class _StubRaidCollector:
         return self.pds, self.vds
 
 
-def _mount(path: Path, options: str, used_percent: int) -> dict[str, Any]:
+def _mount(
+    path: Path,
+    options: str,
+    used_percent: int,
+    fstype: str = "xfs",
+    device: str = "/dev/sda1",
+) -> dict[str, Any]:
     return {
         "mount": str(path),
-        "device": "/dev/sda1",
-        "fstype": "xfs",
+        "device": device,
+        "fstype": fstype,
         "options": options,
         "size_total": 100_000_000_000,
         "size_available": 100_000_000_000 * (100 - used_percent) // 100,
@@ -81,12 +91,13 @@ def _mount(path: Path, options: str, used_percent: int) -> dict[str, Any]:
 def test_static_document_shape(monkeypatch: pytest.MonkeyPatch) -> None:
     """Static output has asset fields and meta, and never a warning object."""
     patch_environment(monkeypatch, dict(STATIC_FACTS), {})
-    doc = make_app(MapRunner({"lsblk": LSBLK_VM})).run_static(make_args(), persist=False)
+    runner = MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM})
+    doc = make_app(runner).run_static(make_args(), persist=False)
     assert "warning" not in doc
     assert doc["machine_type"] == "vm"
     assert doc["manufacturer"] == "VMware, Inc."
     assert doc["cpu"] == {
-        "cpu_cnt": 2,
+        "cpu_cnt": 1,
         "cpu_model": "Intel(R) Xeon(R) Silver 4110 CPU @ 2.10GHz",
     }
     assert [m["size"] for m in doc["memory"]] == [16.0, 16.0]
@@ -107,7 +118,7 @@ def test_static_persists_only_when_requested(monkeypatch: pytest.MonkeyPatch) ->
     patch_environment(monkeypatch, dict(STATIC_FACTS), {})
     calls: list[Any] = []
     monkeypatch.setattr(collector_app, "persist_static", lambda doc, log_dir: calls.append(log_dir))
-    app = make_app(MapRunner({"lsblk": LSBLK_VM}))
+    app = make_app(MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM}))
     app.run_static(make_args(), persist=False)
     assert not calls
     app.run_static(make_args(), persist=True)
@@ -118,7 +129,7 @@ def test_static_cli_values_override_history(monkeypatch: pytest.MonkeyPatch) -> 
     """CLI values win over history; absent values are inherited from history."""
     history = {"contract_no": "C-OLD", "location": "rack-old", "sn": "HIST-SN"}
     patch_environment(monkeypatch, dict(STATIC_FACTS), history)
-    app = make_app(MapRunner({"lsblk": LSBLK_VM}))
+    app = make_app(MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM}))
     inherited = app.run_static(make_args(), persist=False)
     assert (inherited["contract_no"], inherited["location"], inherited["sn"]) == (
         "C-OLD",
@@ -135,10 +146,26 @@ def test_static_cli_values_override_history(monkeypatch: pytest.MonkeyPatch) -> 
     )
 
 
+def test_static_history_is_read_from_app_log_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """History loading follows the app log directory instead of the global default."""
+    monkeypatch.setattr(
+        collector_app, "collect_facts_safely", lambda archive, tracker: dict(STATIC_FACTS)
+    )
+    (tmp_path / "tsc_iaas_info.json").write_text(
+        json.dumps({"contract_no": "C-LOCAL"}), encoding="utf-8"
+    )
+    app = make_app(MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM}))
+    app.log_dir = tmp_path
+    doc = app.run_static(make_args(), persist=False)
+    assert doc["contract_no"] == "C-LOCAL"
+
+
 def test_static_blacklisted_explicit_sn_is_fatal(monkeypatch: pytest.MonkeyPatch) -> None:
     """An explicitly passed blacklisted SN aborts the run."""
     patch_environment(monkeypatch, dict(STATIC_FACTS), {})
-    app = make_app(MapRunner({"lsblk": LSBLK_VM}))
+    app = make_app(MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM}))
     with pytest.raises(ValueError):
         app.run_static(make_args(sn="To be filled by O.E.M."), persist=False)
 
@@ -148,7 +175,8 @@ def test_static_blacklisted_detected_sn_becomes_null(monkeypatch: pytest.MonkeyP
     facts = dict(STATIC_FACTS, ansible_product_serial="0000000000")
     patch_environment(monkeypatch, facts, {})
     monkeypatch.setattr(static_collector, "_read_dmi", lambda name: None)
-    doc = make_app(MapRunner({"lsblk": LSBLK_VM})).run_static(make_args(), persist=False)
+    runner = MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM})
+    doc = make_app(runner).run_static(make_args(), persist=False)
     assert doc["sn"] is None
 
 
@@ -162,7 +190,8 @@ def test_static_sn_falls_back_to_dmi(monkeypatch: pytest.MonkeyPatch) -> None:
         "_read_dmi",
         lambda name: "DMI-SN" if name == "product_serial" else None,
     )
-    doc = make_app(MapRunner({"lsblk": LSBLK_VM})).run_static(make_args(), persist=False)
+    runner = MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM})
+    doc = make_app(runner).run_static(make_args(), persist=False)
     assert doc["sn"] == "DMI-SN"
 
 
@@ -172,13 +201,14 @@ def test_static_blacklisted_dmi_sn_becomes_null(monkeypatch: pytest.MonkeyPatch)
     facts.pop("ansible_product_serial")
     patch_environment(monkeypatch, facts, {})
     monkeypatch.setattr(static_collector, "_read_dmi", lambda name: "To be filled by O.E.M.")
-    doc = make_app(MapRunner({"lsblk": LSBLK_VM})).run_static(make_args(), persist=False)
+    runner = MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM})
+    doc = make_app(runner).run_static(make_args(), persist=False)
     assert doc["sn"] is None
 
 
 def test_static_fact_failure_is_degraded_not_fatal() -> None:
     """Without ansible the run still completes and records the failure."""
-    app = make_app(MapRunner({"lsblk": LSBLK_VM}))
+    app = make_app(MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM}))
     doc = app.run_static(make_args(), persist=False)
     assert "ansible_facts_collection_failed" in doc["meta"]["degraded"]
 
@@ -189,7 +219,8 @@ def test_static_missing_required_fields_degrade(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(StaticCollector, "_dmi", lambda self, name: None)
     monkeypatch.setattr(StaticCollector, "_os_release_path", lambda self: None)
     monkeypatch.setattr(static_collector, "_read_dmi", lambda name: None)
-    doc = make_app(MapRunner({"lsblk": LSBLK_VM})).run_static(make_args(), persist=False)
+    runner = MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM})
+    doc = make_app(runner).run_static(make_args(), persist=False)
     assert doc["product_name"] is None
     assert "required_field_collection_failed" in doc["meta"]["degraded"]
     assert len(doc["meta"]["degraded"]) == len(set(doc["meta"]["degraded"]))
@@ -206,8 +237,9 @@ def test_static_lsblk_failure_degrades(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_static_corrupt_history_degrades(monkeypatch: pytest.MonkeyPatch) -> None:
     """A corrupt baseline is treated as absent and reported in meta.degraded."""
     patch_environment(monkeypatch, dict(STATIC_FACTS), {})
-    monkeypatch.setattr(collector_app, "load_history", lambda: (None, True))
-    doc = make_app(MapRunner({"lsblk": LSBLK_VM})).run_static(make_args(), persist=False)
+    monkeypatch.setattr(collector_app, "load_history", lambda _path: (None, True))
+    runner = MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM})
+    doc = make_app(runner).run_static(make_args(), persist=False)
     assert "history_file_corrupted" in doc["meta"]["degraded"]
 
 
@@ -244,6 +276,9 @@ def test_static_fills_missing_fields_from_history(monkeypatch: pytest.MonkeyPatc
     assert doc["cpu"] == {"cpu_model": "Xeon Gold 6130", "cpu_cnt": 2}
     assert doc["memory"] == history["memory"]
     assert doc["storage"] == history["storage"]
+    # The lsblk command itself failed this run (a global event), so degradation
+    # remains even though history supplied the values. Field-scoped failures for
+    # the recovered scalar fields were cleared by apply_history_fallback.
     assert "required_field_collection_failed" in doc["meta"]["degraded"]
 
 
@@ -257,11 +292,12 @@ def test_static_current_values_beat_history(monkeypatch: pytest.MonkeyPatch) -> 
         "storage": [_history_disk(model="Old Disk", serial="OLD", interface="sata")],
     }
     patch_environment(monkeypatch, dict(STATIC_FACTS), history)
-    doc = make_app(MapRunner({"lsblk": LSBLK_VM})).run_static(make_args(), persist=False)
+    runner = MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM})
+    doc = make_app(runner).run_static(make_args(), persist=False)
     assert doc["product_name"] == "VMware Virtual Platform"
     assert doc["manufacturer"] == "VMware, Inc."
     assert doc["cpu"]["cpu_model"] == "Intel(R) Xeon(R) Silver 4110 CPU @ 2.10GHz"
-    assert doc["cpu"]["cpu_cnt"] == 2
+    assert doc["cpu"]["cpu_cnt"] == 1
     assert [m["size"] for m in doc["memory"]] == [16.0, 16.0]
     assert [d["model"] for d in doc["storage"]] == ["Virtual disk"]
 
@@ -306,11 +342,57 @@ def test_static_raid_managed_disk_is_type_raid(monkeypatch: pytest.MonkeyPatch) 
     """RAID/JBOD physical disks enter storage as type raid, next to direct disks."""
     patch_environment(monkeypatch, dict(STATIC_FACTS), {})
     monkeypatch.setattr(collector_app, "RaidCollector", _StaticRaid)
-    doc = make_app(MapRunner({"lsblk": LSBLK_VM})).run_static(make_args(), persist=False)
+    runner = MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM})
+    doc = make_app(runner).run_static(make_args(), persist=False)
     assert sorted(disk["type"] for disk in doc["storage"]) == ["direct", "raid"]
     raid = next(disk for disk in doc["storage"] if disk["type"] == "raid")
     assert (raid["ctl_no"], raid["model"], raid["size"]) == (0, "RAID Disk", 1.0)
     assert doc["meta"]["degraded"] == []
+
+
+class _ArchivedRaid(_StubRaidCollector):
+    """RaidCollector stand-in with raw vendor output."""
+
+    output_text = "### storcli /c0 show all\nraw output\n"
+
+
+def test_static_archives_raid_output_beside_facts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Static collection writes one plain-text RAID archive next to facts."""
+    patch_environment(monkeypatch, dict(STATIC_FACTS), {})
+    monkeypatch.setattr(collector_app, "RaidCollector", _ArchivedRaid)
+    app = make_app(MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM}), log_dir=tmp_path)
+    app.run_static(make_args(), persist=False)
+    archived = list(tmp_path.glob("raid_*.txt"))
+    assert len(archived) == 1
+    assert archived[0].read_text(encoding="utf-8") == _ArchivedRaid.output_text
+
+
+def test_static_real_raid_collector_writes_raw_archive(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The real RaidCollector's raw vendor output flows through the real archive."""
+    lsi = Path(__file__).resolve().parents[2] / "fixtures" / "vendor" / "lsi"
+    show_all = (lsi / "c0_show_healthy.txt").read_text(encoding="utf-8")
+    runner = _FakeRunner(
+        {
+            ("lspci",): "RAID bus controller: LSI MegaRAID",
+            ("storcli", "show"): (lsi / "show.txt").read_text(encoding="utf-8"),
+            ("storcli", "/c0", "show", "all"): show_all,
+            ("lsblk",): LSBLK_VM,
+        }
+    )
+    monkeypatch.setattr(shutil, "which", lambda tool: "/bin/storcli" if tool == "storcli" else None)
+    patch_environment(monkeypatch, dict(STATIC_FACTS), {})
+    app = make_app(runner, log_dir=tmp_path)
+    app.run_static(make_args(), persist=False)
+    archived = sorted(tmp_path.glob("raid_*.txt"))
+    assert len(archived) == 1
+    text = archived[0].read_text(encoding="utf-8")
+    assert "### storcli show" in text
+    assert "### storcli /c0 show all" in text
+    assert "Number of Controllers = 1" in text
 
 
 def test_tool_version_prefers_module_release_note(tmp_path: Path) -> None:
@@ -335,13 +417,14 @@ def test_runtime_document_without_warnings(monkeypatch: pytest.MonkeyPatch, tmp_
     facts = dict(STATIC_FACTS, ansible_mounts=[_mount(tmp_path, "rw,relatime", 10)])
     patch_environment(monkeypatch, facts, {})
     free = FREE_95.replace("95000000000", "10000000000")
-    doc = make_app(MapRunner({"lsblk": LSBLK_VM, "free": free})).run_runtime()
+    doc = make_app(MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM, "free": free})).run_runtime()
     assert set(doc) == {"meta", "cpu", "memory", "storage", "warning"}
     assert doc["cpu"] == {"used_percent": 66.67, "iowait_percent": 0.0}
     assert set(doc["warning"]) == set(WARNING_KEYS)
     assert all(value is None for value in doc["warning"].values())
-    assert set(doc["storage"]) == {"mountpoint", "raid"}
+    assert set(doc["storage"]) == {"mountpoint", "raid", "count"}
     assert doc["storage"]["raid"] == []
+    assert doc["storage"]["count"] == {"raid": 0, "direct": 1}
     mount = doc["storage"]["mountpoint"][0]
     assert set(mount) == {"target", "source", "filesystem", "size", "inodes", "writable"}
     assert mount["target"] == str(tmp_path)
@@ -362,7 +445,7 @@ def test_runtime_threshold_warnings(monkeypatch: pytest.MonkeyPatch, tmp_path: P
         ansible_mounts=[_mount(tmp_path, "rw,relatime", 95), _mount(readonly, "ro", 10)],
     )
     patch_environment(monkeypatch, facts, {})
-    runner = MapRunner({"lsblk": LSBLK_VM, "free": FREE_95})
+    runner = MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM, "free": FREE_95})
     warning = make_app(runner, cpu=50).run_runtime()["warning"]
     assert warning["cpu_usage"] == {"value": 66.67, "threshold": 50, "targets": []}
     assert warning["memory_usage"] == {"value": 95.0, "threshold": 90, "targets": []}
@@ -373,6 +456,28 @@ def test_runtime_threshold_warnings(monkeypatch: pytest.MonkeyPatch, tmp_path: P
 
 
 @pytest.mark.usefixtures("cpu_samples")
+def test_runtime_skips_network_and_optical_mounts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Network, optical, and loop mounts are neither collected nor alerted."""
+    facts = dict(
+        STATIC_FACTS,
+        ansible_mounts=[
+            _mount(tmp_path, "rw", 10),
+            _mount(tmp_path / "nas", "rw", 99, fstype="nfs4", device="nas:/export"),
+            _mount(tmp_path / "cd", "ro", 100, fstype="iso9660", device="/dev/sr0"),
+            _mount(tmp_path / "loop", "ro", 100, fstype="ext4", device="/dev/loop0"),
+        ],
+    )
+    patch_environment(monkeypatch, facts, {})
+    doc = make_app(MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM})).run_runtime()
+    assert [m["target"] for m in doc["storage"]["mountpoint"]] == [str(tmp_path)]
+    assert doc["warning"]["storage_usage"] is None
+    assert doc["warning"]["inode_usage"] is None
+    assert doc["warning"]["storage_unwritable"] is None
+
+
+@pytest.mark.usefixtures("cpu_samples")
 def test_runtime_threshold_is_strictly_greater(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -380,7 +485,7 @@ def test_runtime_threshold_is_strictly_greater(
     patch_environment(
         monkeypatch, dict(STATIC_FACTS, ansible_mounts=[_mount(tmp_path, "rw", 10)]), {}
     )
-    runner = MapRunner({"lsblk": LSBLK_VM, "free": FREE_95})
+    runner = MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM, "free": FREE_95})
     warning = make_app(runner, memory=95).run_runtime()["warning"]
     assert warning["memory_usage"] is None
 
@@ -400,8 +505,8 @@ def test_runtime_corrupt_history_degrades(monkeypatch: pytest.MonkeyPatch, tmp_p
     """A corrupt baseline does not crash runtime and is exposed as degraded."""
     facts = dict(STATIC_FACTS, ansible_mounts=[_mount(tmp_path, "ro", 10)])
     patch_environment(monkeypatch, facts, {})
-    monkeypatch.setattr(collector_app, "load_history", lambda: (None, True))
-    doc = make_app(MapRunner({"lsblk": LSBLK_VM, "free": FREE_95})).run_runtime()
+    monkeypatch.setattr(collector_app, "load_history", lambda _path: (None, True))
+    doc = make_app(MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM, "free": FREE_95})).run_runtime()
     assert "history_file_corrupted" in doc["meta"]["degraded"]
     assert doc["warning"]["collection_degraded"] == doc["meta"]["degraded"]
 
@@ -430,8 +535,9 @@ def test_runtime_detects_hardware_changes(monkeypatch: pytest.MonkeyPatch, tmp_p
     facts = dict(STATIC_FACTS, ansible_mounts=[_mount(tmp_path, "rw", 10)])
     patch_environment(monkeypatch, facts, history)
     free = FREE_95.replace("95000000000", "10000000000")
-    warning = make_app(MapRunner({"lsblk": LSBLK_VM, "free": free})).run_runtime()["warning"]
-    assert warning["cpu_cnt_changed"] == {"original": 4, "current": 2}
+    runner = MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM, "free": free})
+    warning = make_app(runner).run_runtime()["warning"]
+    assert warning["cpu_cnt_changed"] == {"original": 4, "current": 1}
     assert warning["cpu_model_changed"]["original"] == "Old CPU"
     assert warning["memory_slot_cnt_changed"] == {"original": 4, "current": 2}
     assert warning["memory_total_changed"] == {"original": 64.0, "current": 32.0, "unit": "G"}
@@ -538,7 +644,8 @@ def _run_runtime_with_raid(
     facts = dict(STATIC_FACTS, ansible_mounts=[_mount(tmp_path, "ro", 10)])
     patch_environment(monkeypatch, facts, {})
     monkeypatch.setattr(collector_app, "RaidCollector", stub)
-    return make_app(MapRunner({"lsblk": LSBLK_VM, "free": FREE_95})).run_runtime()
+    runner = MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM, "free": FREE_95})
+    return make_app(runner).run_runtime()
 
 
 @pytest.mark.usefixtures("cpu_samples")
@@ -642,11 +749,27 @@ def test_runtime_raid_tool_failure_is_collection_degraded(
             "free": FREE_95,
         }
     )
-    doc = make_app(runner).run_runtime()
+    doc = make_app(runner, log_dir=tmp_path).run_runtime()
     assert doc["storage"]["raid"] == []
     assert identifier in doc["meta"]["degraded"]
     assert doc["warning"]["collection_degraded"] == doc["meta"]["degraded"]
     assert doc["warning"]["raid_status"] is None
+
+
+@pytest.mark.usefixtures("cpu_samples")
+def test_runtime_archives_raid_output_beside_facts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Runtime collection also writes one plain-text RAID archive."""
+    facts = dict(STATIC_FACTS, ansible_mounts=[_mount(tmp_path, "rw", 10)])
+    patch_environment(monkeypatch, facts, {})
+    monkeypatch.setattr(collector_app, "RaidCollector", _ArchivedRaid)
+    runner = MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM, "free": FREE_95})
+    app = make_app(runner, log_dir=tmp_path)
+    app.run_runtime()
+    archived = list(tmp_path.glob("raid_*.txt"))
+    assert len(archived) == 1
+    assert archived[0].read_text(encoding="utf-8") == _ArchivedRaid.output_text
 
 
 @pytest.mark.usefixtures("cpu_samples")
@@ -659,4 +782,4 @@ def test_runtime_never_persists(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
     monkeypatch.setattr(collector_app, "persist_static", boom)
     facts = dict(STATIC_FACTS, ansible_mounts=[_mount(tmp_path, "rw", 10)])
     patch_environment(monkeypatch, facts, {})
-    make_app(MapRunner({"lsblk": LSBLK_VM, "free": FREE_95})).run_runtime()
+    make_app(MapRunner({"lsblk": LSBLK_VM, "lscpu": LSCPU_VM, "free": FREE_95})).run_runtime()

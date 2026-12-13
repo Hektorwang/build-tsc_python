@@ -19,13 +19,6 @@ class _QuietRunner(CommandRunner):
         return ""
 
 
-class _ForbiddenRunner(CommandRunner):
-    """Runner that fails the test when any command is executed."""
-
-    def run(self, argv: list[str], timeout: int) -> str:
-        raise AssertionError("lscpu must not be called")
-
-
 def test_cpu_model_skips_index_and_vendor_entries() -> None:
     """Numeric indices and vendor strings are filtered out of the model list."""
     processors: list[Any] = [
@@ -83,11 +76,21 @@ def test_system_fields_use_fallback_without_degrading() -> None:
     assert not tracker.as_list()
 
 
-def test_cpu_cnt_prefers_ansible_processor_count() -> None:
-    """Socket count comes from ansible_processor_count before lscpu."""
+def test_cpu_cnt_uses_lscpu_socket_count_not_logical_cpu_fact() -> None:
+    """Physical socket count comes from lscpu, never ansible_processor_count.
+
+    ``ansible_processor_count`` is a logical CPU count; using it would report
+    48 sockets on a 2x24-core host. The same rule applies to VMs and PMs.
+    """
+
+    class _LscpuRunner(CommandRunner):
+        def run(self, argv: list[str], timeout: int) -> str:
+            assert argv == ["lscpu"]
+            return "CPU(s): 48\nSocket(s):   2\n"
+
     facts = {
         "ansible_processor": ["0", "GenuineIntel", "Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz"],
-        "ansible_processor_count": 2,
+        "ansible_processor_count": 48,
     }
-    cpu = StaticCollector(facts, _ForbiddenRunner(), 1).collect_cpu(DegradationTracker())
+    cpu = StaticCollector(facts, _LscpuRunner(), 1).collect_cpu(DegradationTracker())
     assert cpu["cpu_cnt"] == 2

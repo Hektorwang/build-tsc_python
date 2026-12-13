@@ -32,7 +32,7 @@
 
 ```bash
 source /home/tsc/tsc_profile
-tsc --tsc_python_iaas_info
+tsc --iaas_info
 ```
 
 工具应输出当前服务器的静态资产信息，并保存最新结果。
@@ -40,7 +40,7 @@ tsc --tsc_python_iaas_info
 #### 1.3.2 指定合同号和位置
 
 ```bash
-tsc --tsc_python_iaas_info --contract_no contract-2026-cz-3 --location roomA-rack01-12u_13u
+tsc --iaas_info --contract_no contract-2026-cz-3 --location roomA-rack01-12u_13u
 ```
 
 工具应在输出中包含：
@@ -53,7 +53,7 @@ tsc --tsc_python_iaas_info --contract_no contract-2026-cz-3 --location roomA-rac
 #### 1.3.3 运行时监控
 
 ```bash
-tsc --tsc_python_iaas_info --runtime
+tsc --iaas_info --runtime
 ```
 
 工具应只输出运行时 JSON，不执行静态资产落盘。
@@ -61,7 +61,7 @@ tsc --tsc_python_iaas_info --runtime
 #### 1.3.4 带阈值的运行时监控
 
 ```bash
-tsc --tsc_python_iaas_info --runtime --cpu_threshold 50 --memory_threshold 60 --storage_threshold 70
+tsc --iaas_info --runtime --cpu_threshold 50 --memory_threshold 60 --storage_threshold 70
 ```
 
 工具应按传入阈值生成告警；不传入阈值时使用 `etc/config.toml` 中的默认阈值。
@@ -94,7 +94,7 @@ tsc --tsc_python_iaas_info --runtime --cpu_threshold 50 --memory_threshold 60 --
 
 **Ansible fact 采集范围**：
 
-- CPU 静态信息：型号、架构；物理插槽数需基于 fact 中的 CPU 条目按规则识别，只统计主板上插了几块 CPU，不等同于核心数、线程数或逻辑 CPU 数，也不关心超线程等配置属性。
+- CPU 静态信息：型号取 fact 中的 CPU 条目；物理插槽数取 `lscpu` 的 `Socket(s)`，物理机与虚拟机使用同一项，只统计主板上插了几块 CPU，不等同于核心数、线程数或逻辑 CPU 数，也不关心超线程等配置属性。
 - 内存静态信息：内存设备条目、插槽位置、类型、容量；一次性总内存/可用内存快照不作为运行时使用率结果。
 - 挂载点信息：挂载点路径、源设备、文件系统类型、挂载选项、块设备统计、inode 统计和容量统计。
 - 系统信息：制造商、产品型号、序列号、发行版、内核、包管理器、服务管理器等。
@@ -159,7 +159,7 @@ RAID 厂商工具输出不能由普通 Ansible fact 完全替代，RAID 物理�
 | `machine_type`                  | Ansible fact `ansible_virtualization_type`             | 归一化为 `pm` 或 `vm`                                 | 必选；失败写 `meta.degraded`         |
 | `machine_architecture`          | Ansible fact `ansible_architecture`                    | 原样输出                                              | 必选；失败写 `meta.degraded`         |
 | `product_name`                  | Ansible fact `ansible_product_name`                    | 原样输出                                              | 必选；失败写 `meta.degraded`         |
-| `manufacturer`                  | Ansible fact `ansible_distribution_vendor`             | 原样输出                                              | 必选；失败写 `meta.degraded`         |
+| `manufacturer`                  | Ansible fact `ansible_system_vendor`                   | 优先取标准 fact，缺失时回退 `ansible_distribution_vendor` | 必选；失败写 `meta.degraded`     |
 | `sn`                            | 命令行 `--sn` / 历史 JSON / Ansible fact / DMI / sysfs | 按 `2.2.5` 专用优先级处理                             | 可选；显式传入后不得被自动探测覆盖    |
 | `os_distribution`               | Ansible fact `ansible_distribution`                    | 取发行版名称                                          | 必选；失败写 `meta.degraded`         |
 | `os_distribution_file_path`     | 实际读取的 os-release 路径                             | 固定为实际路径                                        | 条件必选；读取成功时应有值            |
@@ -176,7 +176,7 @@ RAID 厂商工具输出不能由普通 Ansible fact 完全替代，RAID 物理�
 | 字段            | 数据来源                                             | 处理规则                                                                                             | 必选性/降级规则               |
 | --------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ----------------------------- |
 | `cpu.cpu_model` | Ansible fact `ansible_processor`                     | 取 CPU 型号第一行或规范化后的型号                                                                    | 必选；失败写 `meta.degraded` |
-| `cpu.cpu_cnt`   | Ansible fact `ansible_processor` / 物理 CPU 识别规则 | 从 `ansible_processor` 中识别 CPU 型号条目并统计物理 CPU 插槽数；不统计核心数、线程数或逻辑 CPU 数 | 必选；失败写 `meta.degraded` |
+| `cpu.cpu_cnt`   | `lscpu` 的 `Socket(s)`                               | 物理 CPU 插槽数；物理机与虚拟机取同一项；不统计核心数、线程数或逻辑 CPU 数 | 必选；失败写 `meta.degraded` |
 
 #### 2.2.3 内存数据来源
 
@@ -184,7 +184,7 @@ RAID 厂商工具输出不能由普通 Ansible fact 完全替代，RAID 物理�
 | ------------------ | ----------------------------------------------- | -------------- | ------------------------------------------------------------- |
 | `memory[].locator` | Ansible fact `ansible_memory_devices[].locator` | 内存插槽位置，保留原始值 | 条件必选；有内存条目时应有值，失败写 `meta.degraded` |
 | `memory[].type`    | Ansible fact `ansible_memory_devices[].type`    | 内存类型       | 必选；失败写 `meta.degraded`                         |
-| `memory[].size`    | Ansible fact `ansible_memory_devices[].size`    | 十进制换算为 GB 数值 | 必选；失败写 `meta.degraded`                         |
+| `memory[].size`    | Ansible fact `ansible_memory_devices[].size`    | MB 按 1024 换算为 GB 数值（16384 MB = 16 G） | 必选；失败写 `meta.degraded` |
 | `memory[].unit`    | 容量单位                                        | 固定为 `G`     | 必选；由换算规则生成                                          |
 
 #### 2.2.4 存储数据来源
@@ -374,6 +374,8 @@ CPU 运行时使用率不是 Ansible fact 直接提供的数据。`ansible_proce
 挂载点是 `--runtime` 的核心采集项，整体不得视为可选。下表只把“文件系统不支持某项统计”作为条件缺失处理；不把告警判定所需字段设计成可选字段。
 
 本工具包含 Ansible，应优先使用 Ansible fact `ansible_mounts` 采集挂载点信息。`ansible_mounts` 提供挂载点路径、源设备、文件系统类型、挂载选项、块设备统计、inode 统计和容量统计。
+
+挂载点按来源属性分类，不维护文件系统类型黑名单：仅采集源设备为本地块设备（`/dev/*`，排除 `/dev/loop*`、`/dev/sr*`）的挂载点。网络存储的 `server:/path`、`//server/share`、`user@host:/path` 等来源，伪文件系统的 `tmpfs`、`overlay`、`proc` 等来源，以及光盘和回环设备因此天然被排除，未知或新增的网络文件系统类型也不会漏过。ZFS 的源为数据集名而非 `/dev` 路径，按本地文件系统例外保留。网络存储、光盘和伪文件系统挂载点不采集，也不参与 `storage_usage`、`inode_usage` 和 `storage_unwritable` 告警。
 
 Linux VFS 层有 inode 概念，但不同文件系统对 inode 统计的支持程度不同。Ansible fact `ansible_mounts` 中的 `inode_available`/`inode_total`/`inode_used` 字段会根据底层文件系统自动提供或留空。对不支持 inode 统计的文件系统，这些字段可能为 `null` 或 0，此时 `inodes.total`、`inodes.used`、`inodes.used_percent` 写 `null`，不写 `meta.degraded`；对支持 inode 统计的文件系统，采集或计算失败才写 `meta.degraded`。
 
@@ -637,7 +639,7 @@ warning 是供 Zabbix 拆分并触发 trigger 的稳定结构化数据，不是�
 {
   "contract_no": "V-3",
   "cpu": {
-    "cpu_cnt": 16,
+    "cpu_cnt": 1,
     "cpu_model": "Intel(R) Xeon(R) Silver 4110 CPU @ 2.10GHz"
   },
   "location": null,
@@ -847,7 +849,11 @@ runtime 输出包含：
         "writable": true
       }
     ],
-    "raid": []
+    "raid": [],
+    "count": {
+      "direct": 1,
+      "raid": 0
+    }
   },
   "warning": {
     "collection_degraded": null,
@@ -928,7 +934,11 @@ runtime 输出包含：
         "state": "Degraded",
         "state_desc": "degraded"
       }
-    ]
+    ],
+    "count": {
+      "direct": 1,
+      "raid": 1
+    }
   },
   "warning": {
     "collection_degraded": null,
@@ -1212,6 +1222,19 @@ Ansible fact 管理：
 - 保留最近 180 份；超过时按文件名中的 epoch 数字删除最旧归档。
 - fact 采集失败不写归档，写 degraded，并通过 runtime 的 `collection_degraded` 告警。
 
+RAID 命令输出归档：
+
+- 每次 RAID 采集（检测到 RAID 卡且厂商工具可用时）新增一份 `raid_<epoch>.txt`，与 fact 归档同目录。
+- `<epoch>` 为 Unix 秒级时间戳；同一秒内多次采集顺延到下一个可用 epoch，不覆盖已有归档。
+- 文件为纯文本，按执行顺序记录每条厂商命令（控制器枚举命令与各控制器的详情命令）及其原始输出。
+- 输出无法识别或解析失败时，保留原始输出并追加 `ERROR:` 行。
+- 命令执行失败（超时、非零退出、工具不可用）时，该命令只记录 `ERROR:` 行。
+- 静态模式和 runtime 模式均归档；RAID 归档与静态资产 JSON 的落盘方式无关。
+- 不做内容变化判断、不做去重；即使本次输出与上次完全相同，也新增一份归档。
+- 保留最近 180 份，与 fact 归档共用保留份数；超过时按文件名中的 epoch 数字删除最旧归档。
+- 未检测到 RAID 卡或没有执行任何厂商命令时不写归档。
+- 归档写入失败只记日志，不写 degraded，不影响采集结果。
+
 ---
 
 ## 5. 非功能需求
@@ -1326,3 +1349,4 @@ Ansible fact 管理：
 - runtime 不应覆盖静态资产历史文件。
 - fact 归档写入 `/var/log/tsc/tsc_iaas_info/facts_<epoch>.json`。
 - fact 归档保留最近 180 份，按 epoch 轮转。
+- RAID 厂商命令输出归档写入 `/var/log/tsc/tsc_iaas_info/raid_<epoch>.txt`，纯文本、不去重，保留最近 180 份。

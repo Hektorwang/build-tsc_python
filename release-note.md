@@ -1,5 +1,14 @@
 # tsc_python
 
+## Version=1.0.0
+
+Date=20261213
+
+1. feat(modules): `tsc_python_iaas_info` 升至 1.0.0——挂载点按来源属性分类，仅采集本地块设备（排除 loop/光盘），网络存储与伪文件系统不采集不告警；RAID 状态归一改为穷举别名表并补齐旧 state_map 覆盖；RAID 厂商命令原始输出按次归档为纯文本 `raid_<epoch>.txt`（与 facts 同目录、不去重、保留 180 份）；移除未使用的 jsonschema 依赖；历史基线读取跟随 log_dir。
+2. docs: 模块新增 README-zh_CN，usage 改为 `tsc --iaas_info`（name 强制属性、去 tsc_ 前缀，随 tsc_tools 2.2.0 生效）；GLOSSARY 新增挂载点术语；新增 parity-checklist 与 ADR-0002/0003。
+3. chore(deps): `requirements.in`/`requirements.txt` 移除 jsonschema 及其传递依赖（jsonschema-specifications、referencing、rpds-py），其余锁定版本不变。
+4. note: 命令名从 `--tsc_python_iaas_info` 切换为 `--iaas_info` 为 breaking change，需 tsc_tools >= 2.2.0；依赖下限将在 tsc_tools 2.2.0 发布时抬升。模块自身变更详见 `files/modules/tsc_python_iaas_info/release-note.md`。
+
 ## Version=0.13.11
 
 Date=20261212

@@ -14,158 +14,120 @@ retention = 180
 [sn]
 blacklist = ["1234567890", "01234567890", "0000000000", "To be filled by O.E.M.", ""]
 
-[raid.vd_states.Offline]
+# RAID state normalization. VD and PD share this table. Matching is exact
+# after strip + case folding; unmatched states become unknown/warning.
+# Add a vendor spelling to the matching states list; do not add regex rules.
+
+[[raid.state_rules]]
+states = ["Offline", "OfLn", "Offln"]
 state_desc = "offline"
 state_level = "critical"
 
-[raid.vd_states.OfLn]
-state_desc = "offline"
+[[raid.state_rules]]
+states = ["Missing", "Removed", "Absent", "Not Present"]
+state_desc = "missing"
 state_level = "critical"
 
-[raid.vd_states.Impacted]
-state_desc = "stripe_error"
-state_level = "warning"
-
-[raid.vd_states.InterimRecovery]
-state_desc = "interim_recovery"
-state_level = "warning"
-
-[raid.vd_states.Rebuild]
-state_desc = "rebuild"
-state_level = "warning"
-
-[raid.vd_states.Degraded]
-state_desc = "degraded"
-state_level = "warning"
-
-[raid.vd_states.Pdgd]
-state_desc = "partial_degraded"
-state_level = "warning"
-
-[raid.vd_states.Dgrd]
-state_desc = "degraded"
-state_level = "warning"
-
-[raid.vd_states.Optimal]
-state_desc = "normal"
-state_level = "info"
-
-[raid.vd_states.OK]
-state_desc = "normal"
-state_level = "info"
-
-[raid.vd_states.Okay]
-state_desc = "normal"
-state_level = "info"
-
-[raid.vd_states.Optl]
-state_desc = "normal"
-state_level = "info"
-
-[raid.vd_states.Online]
-state_desc = "online"
-state_level = "info"
-
-[raid.pd_states.Offln]
-state_desc = "offline"
-state_level = "critical"
-
-[raid.pd_states.Failed]
+[[raid.state_rules]]
+states = ["Failed", "Fail", "Dead", "Fault", "Error", "Block", "Bad"]
 state_desc = "failed"
 state_level = "critical"
 
-[raid.pd_states.Offline]
-state_desc = "offline"
-state_level = "critical"
-
-[raid.pd_states."Unconfigured(bad)"]
+[[raid.state_rules]]
+states = [
+    "Unconfigured(bad)",
+    "Unconfigured bad",
+    "UBad",
+    "PFA",
+    "UcfgFault",
+    "CfgIncompat",
+    "Unsupport",
+    "Diagnosing",
+    "Out of sync",
+    "OSY",
+]
 state_desc = "bad_unconfigured"
 state_level = "warning"
 
-[raid.pd_states.Rebuild]
-state_desc = "rebuild"
-state_level = "warning"
-
-[raid.pd_states.Foreign]
+[[raid.state_rules]]
+states = ["Foreign"]
 state_desc = "foreign"
 state_level = "warning"
 
-[raid.pd_states.Rbld]
+[[raid.state_rules]]
+states = ["Impacted"]
+state_desc = "stripe_error"
+state_level = "warning"
+
+[[raid.state_rules]]
+states = ["InterimRecovery"]
+state_desc = "interim_recovery"
+state_level = "warning"
+
+[[raid.state_rules]]
+states = ["Pdgd"]
+state_desc = "partial_degraded"
+state_level = "warning"
+
+[[raid.state_rules]]
+states = ["Degraded", "Dgrd", "Critical"]
+state_desc = "degraded"
+state_level = "warning"
+
+[[raid.state_rules]]
+states = ["Rebuild", "Rbld", "Reconstruct", "Copyback"]
 state_desc = "rebuild"
 state_level = "warning"
 
-[raid.pd_states.UBad]
-state_desc = "bad_unconfigured"
-state_level = "warning"
+[[raid.state_rules]]
+states = ["Unconfigured(good)", "Unconfigured good", "UGood", "UcfgGood", "UcfgOod"]
+state_desc = "unconfigured_good"
+state_level = "info"
 
-[raid.pd_states.DHS]
+[[raid.state_rules]]
+states = ["DHS", "Hot Spare", "Hotspare,Spundown", "Standby", "Sby", "Spare"]
 state_desc = "hot_spare"
 state_level = "info"
 
-[raid.pd_states.GHS]
+[[raid.state_rules]]
+states = ["GHS"]
 state_desc = "global_hot_spare"
 state_level = "info"
 
-[raid.pd_states."Hot Spare"]
-state_desc = "hot_spare"
-state_level = "info"
-
-[raid.pd_states."Hotspare,Spundown"]
-state_desc = "hot_spare"
-state_level = "info"
-
-[raid.pd_states.JBOD]
+[[raid.state_rules]]
+states = [
+    "OK",
+    "Okay",
+    "Optimal",
+    "Optl",
+    "Opt",
+    "Good",
+    "Normal",
+    "Healthy",
+    "Available",
+    "Avl",
+    "System",
+    "JBOD",
+]
 state_desc = "normal"
 state_level = "info"
 
-[raid.pd_states.OK]
-state_desc = "normal"
-state_level = "info"
-
-[raid.pd_states."Online,SpunUp"]
-state_desc = "online"
-state_level = "info"
-
-[raid.pd_states."Online,Spun Up"]
-state_desc = "online"
-state_level = "info"
-
-[raid.pd_states.Online]
-state_desc = "online"
-state_level = "info"
-
-[raid.pd_states.Onln]
-state_desc = "online"
-state_level = "info"
-
-[raid.pd_states.Optimal]
-state_desc = "normal"
-state_level = "info"
-
-[raid.pd_states.Raw]
+[[raid.state_rules]]
+states = ["Raw"]
 state_desc = "passthrough"
 state_level = "info"
 
-[raid.pd_states.Ready]
+[[raid.state_rules]]
+states = ["Ready"]
 state_desc = "unconfigured"
 state_level = "info"
 
-[raid.pd_states.Sntze]
+[[raid.state_rules]]
+states = ["Sntze"]
 state_desc = "clean"
 state_level = "info"
 
-[raid.pd_states.UGood]
-state_desc = "unconfigured_good"
+[[raid.state_rules]]
+states = ["Online", "Onln", "Online,SpunUp", "Online,Spun Up"]
+state_desc = "online"
 state_level = "info"
-
-[raid.pd_states."Unconfigured(good)"]
-state_desc = "unconfigured_good"
-state_level = "info"
-
-[raid.vd_states.normal]
-state_desc = "normal"
-state_level = "info"
-
-[raid.pd_states.Missing]
-state_desc = "missing"
-state_level = "critical"

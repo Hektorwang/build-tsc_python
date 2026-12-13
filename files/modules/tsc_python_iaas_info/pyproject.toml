@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "tsc-iaas-info"
-version = "0.1.0"
+version = "1.0.0"
 description = "Linux IaaS asset and runtime information collector"
 readme = "README.md"
 license = "MIT"
@@ -12,7 +12,6 @@ requires-python = ">=3.13"
 authors = [{ name = "TSC Team", email = "tsc@example.com" }]
 dependencies = [
     "argcomplete>=3.7.2",
-    "jsonschema>=4.26.0",
     "tomlkit>=0.15.1",
 ]
 

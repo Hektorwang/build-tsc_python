@@ -49,8 +49,7 @@ class Config:
     timeouts: Timeouts
     facts: FactsConfig
     sn_blacklist: List[str]
-    vd_states: Dict[str, StateRule]
-    pd_states: Dict[str, StateRule]
+    state_rules: Dict[str, StateRule]
 
     def normalized_blacklist(self) -> List[str]:
         """Return stripped lowercase SN blacklist values."""
@@ -69,8 +68,7 @@ class Config:
             timeouts=self.timeouts,
             facts=self.facts,
             sn_blacklist=list(self.sn_blacklist),
-            vd_states=dict(self.vd_states),
-            pd_states=dict(self.pd_states),
+            state_rules=dict(self.state_rules),
         )
 
 
@@ -86,16 +84,30 @@ def _as_int(value: Any, key: str) -> int:
     return value
 
 
+_STATE_LEVELS = frozenset({"info", "warning", "critical"})
+
+
 def _as_state_rules(value: Any, key: str) -> Dict[str, StateRule]:
-    table = _as_mapping(value, key)
+    """Expand the ordered state-rule table into a case-insensitive index."""
+    if not isinstance(value, list):
+        raise ValueError(f"config key {key} must be an array of tables")
     rules: Dict[str, StateRule] = {}
-    for state, raw in table.items():
-        item = _as_mapping(raw, f"{key}.{state}")
-        rules[str(state)] = StateRule(
-            state=str(state),
-            state_desc=str(item.get("state_desc", "unknown")),
-            state_level=str(item.get("state_level", "warning")),
-        )
+    for index, raw in enumerate(value):
+        item = _as_mapping(raw, f"{key}[{index}]")
+        states = item.get("states")
+        if not isinstance(states, list) or not states:
+            raise ValueError(f"config key {key}[{index}].states must be a non-empty array")
+        desc = str(item.get("state_desc", "unknown"))
+        level = str(item.get("state_level", "warning"))
+        if level not in _STATE_LEVELS:
+            raise ValueError(f"config key {key}[{index}].state_level must be info/warning/critical")
+        for state in states:
+            if not isinstance(state, str) or not state.strip():
+                raise ValueError(f"config key {key}[{index}].states must contain non-empty strings")
+            normalized = state.strip().lower()
+            if normalized in rules:
+                raise ValueError(f"duplicate RAID state alias: {state}")
+            rules[normalized] = StateRule(state=state, state_desc=desc, state_level=level)
     return rules
 
 
@@ -129,8 +141,7 @@ def load_config(path: Path) -> Config:
         ),
         facts=FactsConfig(retention=_as_int(facts.get("retention"), "facts.retention")),
         sn_blacklist=blacklist,
-        vd_states=_as_state_rules(raid.get("vd_states", {}), "raid.vd_states"),
-        pd_states=_as_state_rules(raid.get("pd_states", {}), "raid.pd_states"),
+        state_rules=_as_state_rules(raid.get("state_rules", []), "raid.state_rules"),
     )
 
 

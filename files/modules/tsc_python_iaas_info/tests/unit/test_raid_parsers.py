@@ -27,6 +27,21 @@ def test_parse_sas3_failed_fixture() -> None:
     assert any(item.get("state") for item in pds)
 
 
+def test_parse_sas3_real_format_fixture() -> None:
+    """Real sas3ircu uses ``Size (in MB)`` and colon-separated PHY slots.
+
+    Synthetic fixture per ADR-0001 section 4.6; replace with a real capture
+    from target hardware before retiring the legacy bash modules.
+    """
+    text = (FIXTURES / "sas3/display_real_format.txt").read_text(encoding="utf-8")
+    pds, vds = parsers.parse_sas_display(text, 0)
+    assert [(p["enc"], p["slot"], p["state"]) for p in pds] == [
+        (2, 0, "Optimal"),
+        (2, 1, "Failed"),
+    ]
+    assert vds == [{"controller": 0, "vd": "1", "state": "Degraded"}]
+
+
 def test_parse_sas2_healthy_fixture() -> None:
     """SAS2 output yields healthy PD states and the IR volume."""
     text = (FIXTURES / "sas2/display_healthy.txt").read_text(encoding="utf-8")

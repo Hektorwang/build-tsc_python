@@ -85,7 +85,10 @@ class StaticCollector:
         result: dict[str, Any] = dict(raw)
         for key, value in raw.items():
             if value is None:
-                tracker.add("required_field_collection_failed")
+                # Field-scoped: apply_history_fallback clears this once a
+                # historical value fills the gap, so a recovered field is not
+                # reported as a failure.
+                tracker.add_field("required_field_collection_failed", key)
                 result[key] = None
 
         if result["machine_type"] is not None:
@@ -156,22 +159,26 @@ class StaticCollector:
     def _cpu(self, tracker: DegradationTracker) -> dict[str, Any]:
         processors = self.facts.get("ansible_processor")
         if not isinstance(processors, list) or not processors:
-            tracker.add("required_field_collection_failed")
+            tracker.add_field("required_field_collection_failed", "cpu_model")
+            tracker.add_field("required_field_collection_failed", "cpu_cnt")
             return {"cpu_model": None, "cpu_cnt": None}
         models = _cpu_model_entries(processors)
         model = normalize_text(models[0]) if models else None
         if model is None:
-            tracker.add("required_field_collection_failed")
+            tracker.add_field("required_field_collection_failed", "cpu_model")
         cpu_count = self._cpu_socket_count()
         if cpu_count is None:
-            tracker.add("required_field_collection_failed")
+            tracker.add_field("required_field_collection_failed", "cpu_cnt")
         return {"cpu_model": model, "cpu_cnt": cpu_count}
 
     def _cpu_socket_count(self) -> int | None:
-        """Physical socket count: ansible_processor_count first, lscpu as supplement."""
-        count = self.facts.get("ansible_processor_count")
-        if isinstance(count, int) and not isinstance(count, bool) and count > 0:
-            return count
+        """Physical socket count from ``lscpu Socket(s)``.
+
+        ``ansible_processor_count`` reports logical CPUs, not sockets, so it is
+        not used here. The same item applies to physical and virtual machines:
+        a VM's socket count is what the guest hypervisor exposes, which is what
+        ``lscpu`` reports.
+        """
         try:
             output = self.runner.run(["lscpu"], timeout=self.timeout)
         except (CommandError, OSError) as exc:
@@ -196,12 +203,22 @@ class StaticCollector:
         for device in devices:
             if not isinstance(device, dict):
                 continue
+            # An empty slot ("No Module Installed" or a None/empty size) is not a
+            # collection failure: the slot genuinely has no module, so it is skipped
+            # without degradation (requirement 2.6: a non-applicable field does not
+            # degrade).
+            raw_size = device.get("size")
+            if isinstance(raw_size, str) and "no module installed" in raw_size.lower():
+                continue
             locator = normalize_text(device.get("locator") or device.get("device locator"))
             mem_type = normalize_text(device.get("type"))
-            size = self._memory_size_gb(device.get("size"))
+            size = self._memory_size_gb(raw_size)
+            if size is None:
+                # No usable size for a populated slot is a real failure.
+                tracker.add("required_field_collection_failed")
             if locator is None:
                 tracker.add("required_field_collection_failed")
-            if mem_type is None or size is None:
+            if mem_type is None:
                 tracker.add("required_field_collection_failed")
             result.append({"locator": locator, "type": mem_type, "size": size, "unit": "G"})
         return result
@@ -284,7 +301,9 @@ def collect_management_metadata(
     return {"contract_no": contract, "location": location}
 
 
-def apply_history_fallback(doc: dict[str, Any], history: Mapping[str, Any]) -> None:
+def apply_history_fallback(
+    doc: dict[str, Any], history: Mapping[str, Any], tracker: DegradationTracker
+) -> None:
     """Fill static fields that this run could not collect from the previous JSON.
 
     Requirement 2.2 places the historical JSON below Ansible facts, system
@@ -293,12 +312,18 @@ def apply_history_fallback(doc: dict[str, Any], history: Mapping[str, Any]) -> N
     nothing, so a partial hardware change stays visible.
     ``os_distribution_file_path`` is excluded because it must be the path
     actually read during this run, not a historical one.
+
+    A field-scoped degradation recorded for a required field is cleared once a
+    historical value fills the gap, so the output no longer reports a field as
+    failed when it actually has a value (requirement 2.6: only a full-chain
+    failure degrades).
     """
     for key in SYSTEM_FALLBACK_FIELDS:
         if doc.get(key) is None:
             value = normalize_text(history.get(key))
             if value is not None:
                 doc[key] = value
+                tracker.clear_field("required_field_collection_failed", key)
     cpu = doc.get("cpu")
     historical_cpu = history.get("cpu")
     if isinstance(cpu, dict) and isinstance(historical_cpu, dict):
@@ -306,6 +331,7 @@ def apply_history_fallback(doc: dict[str, Any], history: Mapping[str, Any]) -> N
             model = normalize_text(historical_cpu.get("cpu_model"))
             if model is not None:
                 cpu["cpu_model"] = model
+                tracker.clear_field("required_field_collection_failed", "cpu_model")
         count = historical_cpu.get("cpu_cnt")
         if (
             cpu.get("cpu_cnt") is None
@@ -314,6 +340,7 @@ def apply_history_fallback(doc: dict[str, Any], history: Mapping[str, Any]) -> N
             and count > 0
         ):
             cpu["cpu_cnt"] = count
+            tracker.clear_field("required_field_collection_failed", "cpu_cnt")
     if not doc.get("memory"):
         doc["memory"] = _historical_memory(history.get("memory"))
     if not doc.get("storage"):
@@ -329,6 +356,8 @@ def _historical_memory(raw: Any) -> list[dict[str, Any]]:
         if not isinstance(item, dict):
             continue
         record = {field: item.get(field) for field in MEMORY_FIELDS}
+        record["locator"] = normalize_text(record["locator"])
+        record["type"] = normalize_text(record["type"])
         if record["size"] is None:
             continue
         record["unit"] = "G"
@@ -345,6 +374,8 @@ def _historical_storage(raw: Any) -> list[dict[str, Any]]:
         if not isinstance(item, dict):
             continue
         record = {field: item.get(field) for field in DISK_FIELDS}
+        for field in ("model", "serial", "wwn", "interface"):
+            record[field] = normalize_text(record[field])
         if record["type"] not in ("direct", "raid"):
             continue
         if record["model"] is None or record["size"] is None:

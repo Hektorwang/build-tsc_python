@@ -114,26 +114,11 @@ def test_main_runtime_applies_thresholds(
 def test_main_static_persists_by_default(
     fake_app: type[_FakeApp], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Static mode persists unless --stdout is given; stdout is pure sorted JSON."""
+    """Static mode always persists; stdout is pure sorted JSON."""
     assert cli.main([]) == 0
     assert fake_app.instances[0].persist is True
     out = capsys.readouterr().out
     assert out.strip() == '{"meta": {"a": 2, "b": 1}}'
-
-
-def test_main_stdout_flag_skips_persistence(fake_app: type[_FakeApp]) -> None:
-    """--stdout turns persistence off."""
-    cli.main(["--stdout"])
-    assert fake_app.instances[0].persist is False
-
-
-@pytest.mark.usefixtures("fake_app")
-def test_main_pretty_output(capsys: pytest.CaptureFixture[str]) -> None:
-    """--pretty indents the JSON."""
-    cli.main(["--pretty"])
-    out = capsys.readouterr().out
-    assert "\n  " in out
-    assert json.loads(out) == {"meta": {"a": 2, "b": 1}}
 
 
 def test_fatal_value_error_exits_nonzero_with_stderr_message(

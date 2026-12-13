@@ -34,6 +34,20 @@ STATIC_FACTS: dict[str, Any] = {
     "ansible_product_serial": "VMware-42-1b",
 }
 
+# lscpu output used by the socket-count collector. ``Socket(s): 1`` matches the
+# single-socket VM that STATIC_FACTS describes (the former ansible_processor_count
+# of 2 was a logical-CPU count, not sockets, and is no longer used).
+LSCPU_VM = (
+    "Architecture:        x86_64\n"
+    "CPU op-mode(s):      32-bit, 64-bit\n"
+    "Byte Order:          Little Endian\n"
+    "CPU(s):              2\n"
+    "On-line CPU(s) list: 0,1\n"
+    "Thread(s) per core:  2\n"
+    "Core(s) per socket:  1\n"
+    "Socket(s):           1\n"
+)
+
 LSBLK_VM = (
     'NAME="sda" MODEL="Virtual disk" SERIAL="" SIZE="128849018880" TYPE="disk" '
     'VENDOR="VMware" TRAN="" WWN=""\n'
@@ -70,10 +84,10 @@ def make_args(**overrides: Any) -> SimpleNamespace:
     return SimpleNamespace(**values)
 
 
-def make_app(runner: CommandRunner, **thresholds: int) -> CollectorApp:
+def make_app(runner: CommandRunner, log_dir: Path | None = None, **thresholds: int) -> CollectorApp:
     """Create a CollectorApp with the packaged config."""
     config = load_config(default_config_path(PACKAGE_ROOT)).with_thresholds(**thresholds)
-    return CollectorApp(config, PACKAGE_ROOT, runner)
+    return CollectorApp(config, PACKAGE_ROOT, runner, log_dir=log_dir)
 
 
 def patch_environment(
@@ -87,4 +101,4 @@ def patch_environment(
     """
     if facts is not None:
         monkeypatch.setattr(collector_app, "collect_facts_safely", lambda archive, tracker: facts)
-    monkeypatch.setattr(collector_app, "load_history", lambda: (history, False))
+    monkeypatch.setattr(collector_app, "load_history", lambda _path: (history, False))

@@ -60,6 +60,58 @@ def test_mounts_fallback_without_findmnt_degrades() -> None:
     assert "required_field_collection_failed" in tracker.as_list()
 
 
+def _mount_entry(target: str, device: str, fstype: str) -> dict[str, object]:
+    """Build an ansible_mounts entry with full statistics."""
+    return {
+        "mount": target,
+        "device": device,
+        "fstype": fstype,
+        "options": "ro,relatime",
+        "size_total": 100,
+        "size_available": 0,
+        "inode_total": 100,
+        "inode_available": 0,
+    }
+
+
+def test_only_local_storage_mounts_are_collected() -> None:
+    """Classification follows the source attribute, not a filesystem blacklist."""
+    facts = {
+        "ansible_mounts": [
+            _mount_entry("/", "/dev/sda1", "ext4"),
+            _mount_entry("/srv", "/dev/mapper/vg-srv", "xfs"),
+            _mount_entry("/tank", "tank/data", "zfs"),
+            _mount_entry("/dm", "none", "ext4"),
+            _mount_entry("/data", "nas:/export", "nfs4"),
+            _mount_entry("/share", "//nas/share", "cifs"),
+            _mount_entry("/remote", "user@host:/home/user", "fuse.sshfs"),
+            _mount_entry("/future", "server:/export", "somefuturefs"),
+            _mount_entry("/disguised", "nas:/export", "ext4"),
+            _mount_entry("/media", "/dev/sr0", "iso9660"),
+            _mount_entry("/mnt", "/dev/loop0", "ext4"),
+            _mount_entry("/run", "tmpfs", "tmpfs"),
+        ]
+    }
+    tracker = DegradationTracker()
+    mounts = RuntimeCollector(facts, _FailingRunner(), 1)._mountpoints(tracker)
+    assert [mount["target"] for mount in mounts] == ["/", "/srv", "/tank", "/dm"]
+    assert next(m for m in mounts if m["target"] == "/dm")["source"] == "none"
+    assert not tracker.as_list()
+
+
+def test_only_excluded_mounts_yield_empty_without_degradation() -> None:
+    """Skipping every mount by policy is not a collection failure."""
+    facts = {
+        "ansible_mounts": [
+            _mount_entry("/data", "nas:/export", "nfs4"),
+            _mount_entry("/media", "/dev/sr0", "iso9660"),
+        ]
+    }
+    tracker = DegradationTracker()
+    assert not RuntimeCollector(facts, _FailingRunner(), 1)._mountpoints(tracker)
+    assert not tracker.as_list()
+
+
 def test_mount_missing_source_and_filesystem_degrades() -> None:
     """Source and filesystem are required; missing values degrade."""
     facts = {
