@@ -9,6 +9,13 @@
 5. docs: 新增 README-zh_CN；README usage 改为 `tsc --iaas_info`（name 强制属性，去 tsc_ 前缀，随 tsc_tools 2.2.0 生效）；GLOSSARY 新增本地存储/网络存储/光盘挂载点术语；新增 parity-checklist 与 ADR-0002/0003。
 6. test: 新增真实格式 SAS3 fixture（`Size (in MB)` + `2:0`，synthetic，待真实回显替换）、lsblk 人类单位/乱序用例、状态归一覆盖与重复别名用例。
 7. feat(raid): RAID 厂商命令原始输出按次归档为 `raid_<epoch>.txt`（与 `facts_*.json` 同目录，纯文本、不去重），与 facts 共用 retention=180；命令失败或解析失败也保留原始输出与错误信息，归档写失败只告警、不中断采集。
+8. fix(cpu): `cpu_cnt` 改用 `lscpu Socket(s)` 物理插槽数，物理机与虚拟机取同一项；不再使用逻辑 CPU 计数，也不再依赖 `ansible_processor_count`。
+9. fix(static): `manufacturer` 优先 `ansible_system_vendor`；内存 MB→GB 明确按 1024 换算；历史回退的 locator/type/model/serial/wwn/interface 统一走 `normalize_text`；历史回填成功后清除对应字段降级；空内存插槽不再写降级。
+10. fix(raid): 控制器枚举命令失败写入降级标识；无 SN/WWN 的 RAID 候选盘不再静默丢弃，输出 `type=raid`；`Foreign` 从 `bad_unconfigured` 移出，独立映射 `state_desc: foreign`（warning）。
+11. fix(runtime): `source="none"` 视为本地有效挂载源；runtime 输出新增 `storage.count`（`raid` / `direct`）。
+12. feat(cli): 删除 `--pretty` / `--stdout`；静态 JSON 始终紧凑输出并落盘。
+13. docs: 新增 `docs/adr/0001`（手写 RAID 解析器）、`0002`（穷举状态别名表，不引入 jsonschema）、`0003`（命令名去前缀、不保留旧命令）；GLOSSARY 增补“模块名/命令名”“容量换算口径”；parity 清单按真实回显与同步发布口径清零；implementation_status 增加模块边界声明。
+14. note: breaking changes——命令名 `--iaas_info`、删除 `--pretty`/`--stdout`、`cpu_cnt` 改为物理插槽数；需 tsc_tools >= 2.2.0 与 tsc_python 1.0.0 同步发布。
 
 ## Version=0.1.0
 
